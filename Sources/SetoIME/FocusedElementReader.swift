@@ -23,45 +23,139 @@ enum FocusedElementReader {
 
     /// VS Code and its forks are one bundle for the editor and the terminal.
     /// English defaults apply only when the focused node is xterm.js.
-    /// Chromium hides the web tree until an assistive client sets
-    /// AXManualAccessibility and, on Electron, AXEnhancedUserInterface.
-    static func embeddedTerminalFocus(bundleIdentifier: String?) -> TerminalFocus {
-        // Before any bundle or permission gate, so a missed host still leaves a trace.
+    /// The query runs off the input-method thread. During activateServer and
+    /// handle the client is blocked waiting for us, so a synchronous AX call
+    /// returns kAXErrorCannotComplete (-25204).
+    static func scheduleEmbeddedTerminalFocus(bundleIdentifier: String?, completion: @escaping (TerminalFocus) -> Void) {
         TerminalLog.line("detect-enter bundle=\(bundleIdentifier ?? "nil") trust=\(AXIsProcessTrusted() ? 1 : 0)")
         guard let root = TerminalField.embeddedHostRoot(bundleIdentifier) else {
             TerminalLog.line("skip bundle=\(bundleIdentifier ?? "nil") host=0 trust=\(AXIsProcessTrusted() ? 1 : 0)")
-            return .plain
+            completion(.plain)
+            return
         }
         guard trusted(prompt: true) else {
             TerminalLog.line("bundle=\(bundleIdentifier ?? "nil") root=\(root) trust=0 decision=unknown")
-            return .unknown
+            completion(.unknown)
+            return
         }
-        guard let pid = processIdentifier(root) else {
-            TerminalLog.line("bundle=\(bundleIdentifier ?? "nil") root=\(root) trust=1 pid=missing frontmost=\(frontmostBundle()) decision=unknown")
-            return .unknown
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: root).map(\.processIdentifier)
+        let front = NSWorkspace.shared.frontmostApplication
+        var pids: [pid_t] = []
+        if let front, front.bundleIdentifier == root || front.bundleIdentifier == bundleIdentifier {
+            pids.append(front.processIdentifier)
         }
-        let app = AXUIElementCreateApplication(pid.pid)
-        AXUIElementSetMessagingTimeout(app, 0.25)
+        for pid in running where !pids.contains(pid) {
+            pids.append(pid)
+        }
+        TerminalLog.line(
+            "pids root=\(root) running=\(running.map(String.init).joined(separator: ",")) chosen=\(pids.map(String.init).joined(separator: ",")) frontmost=\(front?.processIdentifier ?? 0) frontBundle=\(front?.bundleIdentifier ?? "nil")"
+        )
+        guard !pids.isEmpty else {
+            TerminalLog.line("pid=missing root=\(root) decision=unknown succeeded=none")
+            completion(.unknown)
+            return
+        }
+        let serial = bumpProbeSerial()
+        // The first delay lets activateServer/handle return so the client can answer AX.
+        let delays: [Double] = [0.08, 0.35, 0.8]
+        func attempt(_ index: Int) {
+            let wait = index == 0 ? delays[0] : delays[index] - delays[index - 1]
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) {
+                guard serial == currentProbeSerial() else { return }
+                let result = probeOffMain(pids: pids, attempt: index + 1)
+                guard serial == currentProbeSerial() else { return }
+                if result.focus == .unknown, index + 1 < delays.count {
+                    attempt(index + 1)
+                    return
+                }
+                DispatchQueue.main.async {
+                    guard serial == currentProbeSerial() else { return }
+                    if result.focus != .unknown {
+                        observeFocusChanges(pid: result.pid)
+                    }
+                    TerminalLog.line("result succeeded=\(result.approach) attempt=\(index + 1) pid=\(result.pid) decision=\(result.focus.logName)")
+                    completion(result.focus)
+                }
+            }
+        }
+        attempt(0)
+    }
+
+    static func cancelEmbeddedProbes() {
+        _ = bumpProbeSerial()
+    }
+
+    private struct ProbeResult {
+        var focus: TerminalFocus
+        var pid: pid_t
+        var approach: String
+    }
+
+    /// Tries the app element for each candidate pid, then the system-wide focused element.
+    private static func probeOffMain(pids: [pid_t], attempt: Int) -> ProbeResult {
+        for pid in pids {
+            let result = readApplication(pid: pid, attempt: attempt)
+            if result.focus != .unknown { return result }
+        }
+        return readSystemWide(allowed: pids, attempt: attempt)
+    }
+
+    private static func readApplication(pid: pid_t, attempt: Int) -> ProbeResult {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, backgroundTimeout)
         let wake = wakeEmbeddedTree(app)
-        guard let value = attribute(app, kAXFocusedUIElementAttribute) else {
-            TerminalLog.line("bundle=\(bundleIdentifier ?? "nil") pid=\(pid.pid) source=\(pid.source) trust=1 \(wake) focused=missing decision=unknown")
-            return .unknown
+        let (error, value) = copyValue(app, kAXFocusedUIElementAttribute)
+        guard error == .success, let value else {
+            TerminalLog.line("attempt=\(attempt) approach=app pid=\(pid) \(wake) focusedErr=\(error.rawValue) decision=unknown")
+            return ProbeResult(focus: .unknown, pid: pid, approach: "none")
+        }
+        let decision = classifyElement(value as! AXUIElement)
+        TerminalLog.line("attempt=\(attempt) approach=app pid=\(pid) \(wake) focusedErr=0 \(decision.detail) decision=\(decision.focus.logName)")
+        return ProbeResult(focus: decision.focus, pid: pid, approach: "app")
+    }
+
+    private static func readSystemWide(allowed: [pid_t], attempt: Int) -> ProbeResult {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, backgroundTimeout)
+        let (error, value) = copyValue(system, kAXFocusedUIElementAttribute)
+        guard error == .success, let value else {
+            TerminalLog.line("attempt=\(attempt) approach=systemWide focusedErr=\(error.rawValue) decision=unknown")
+            return ProbeResult(focus: .unknown, pid: 0, approach: "none")
         }
         let element = value as! AXUIElement
-        AXUIElementSetMessagingTimeout(element, 0.25)
-        observeFocusChanges(pid: pid.pid)
-        focusDirty = false
-        let start = deepestFocus(element)
-        let probe = inspect(start)
-        let decision = TerminalField.classify(
-            domClassChain: probe.classes,
-            role: probe.role,
-            accessibilityLabels: probe.labels
-        )
-        TerminalLog.line(
-            "bundle=\(bundleIdentifier ?? "nil") root=\(root) pid=\(pid.pid) source=\(pid.source) trust=1 \(wake) role=\(probe.role ?? "-") subrole=\(probe.subrole ?? "-") roleDescription=\(TerminalLog.clip(probe.roleDescription)) classes=\(probe.classText) title=\(TerminalLog.clip(probe.title)) description=\(TerminalLog.clip(probe.descriptionText)) decision=\(decision.logName)"
-        )
-        return decision
+        AXUIElementSetMessagingTimeout(element, backgroundTimeout)
+        var pid: pid_t = 0
+        let pidError = AXUIElementGetPid(element, &pid)
+        guard pidError == .success, allowed.contains(pid) else {
+            TerminalLog.line("attempt=\(attempt) approach=systemWide pid=\(pid) pidErr=\(pidError.rawValue) pidMatch=0 decision=unknown")
+            return ProbeResult(focus: .unknown, pid: pid, approach: "none")
+        }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, backgroundTimeout)
+        let wake = wakeEmbeddedTree(app)
+        let (refreshedError, refreshed) = copyValue(app, kAXFocusedUIElementAttribute)
+        let focusedValue = (refreshedError == .success ? refreshed : nil) ?? value
+        let focused = focusedValue as! AXUIElement
+        let decision = classifyElement(focused)
+        TerminalLog.line("attempt=\(attempt) approach=systemWide pid=\(pid) pidMatch=1 \(wake) focusedErr=\(refreshedError.rawValue) \(decision.detail) decision=\(decision.focus.logName)")
+        return ProbeResult(focus: decision.focus, pid: pid, approach: "systemWide")
+    }
+
+    private static let backgroundTimeout: Float = 1
+    private static let serialLock = NSLock()
+    nonisolated(unsafe) private static var probeSerial = 0
+
+    private static func bumpProbeSerial() -> Int {
+        serialLock.lock()
+        defer { serialLock.unlock() }
+        probeSerial += 1
+        return probeSerial
+    }
+
+    private static func currentProbeSerial() -> Int {
+        serialLock.lock()
+        defer { serialLock.unlock() }
+        return probeSerial
     }
 
     static func hasPendingFocusChange() -> Bool {
@@ -120,15 +214,29 @@ enum FocusedElementReader {
     private static func wakeEmbeddedTree(_ app: AXUIElement) -> String {
         let manual = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         let enhanced = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-        var windowNote = "window=missing"
-        if let value = attribute(app, kAXFocusedWindowAttribute) {
-            let window = value as! AXUIElement
-            AXUIElementSetMessagingTimeout(window, 0.25)
+        let (windowError, windowValue) = copyValue(app, kAXFocusedWindowAttribute)
+        var windowNote = "windowErr=\(windowError.rawValue)"
+        if windowError == .success, let windowValue {
+            let window = windowValue as! AXUIElement
+            AXUIElementSetMessagingTimeout(window, backgroundTimeout)
             let windowManual = AXUIElementSetAttributeValue(window, "AXManualAccessibility" as CFString, kCFBooleanTrue)
             let windowEnhanced = AXUIElementSetAttributeValue(window, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-            windowNote = "manualWindow=\(windowManual.rawValue) enhancedWindow=\(windowEnhanced.rawValue)"
+            windowNote = "windowErr=0 manualWindow=\(windowManual.rawValue) enhancedWindow=\(windowEnhanced.rawValue)"
         }
         return "manual=\(manual.rawValue) enhancedApp=\(enhanced.rawValue) \(windowNote)"
+    }
+
+    private static func classifyElement(_ element: AXUIElement) -> (focus: TerminalFocus, detail: String) {
+        AXUIElementSetMessagingTimeout(element, backgroundTimeout)
+        let start = deepestFocus(element)
+        let probe = inspect(start)
+        let focus = TerminalField.classify(
+            domClassChain: probe.classes,
+            role: probe.role,
+            accessibilityLabels: probe.labels
+        )
+        let detail = "role=\(probe.role ?? "-") subrole=\(probe.subrole ?? "-") roleDescription=\(TerminalLog.clip(probe.roleDescription)) classes=\(probe.classText) title=\(TerminalLog.clip(probe.title)) description=\(TerminalLog.clip(probe.descriptionText))"
+        return (focus, detail)
     }
 
     private enum TreeWake {
@@ -162,7 +270,7 @@ enum FocusedElementReader {
             guard container, let value = attribute(current, kAXFocusedUIElementAttribute) else { break }
             let inner = value as! AXUIElement
             if CFEqual(inner as CFTypeRef, current as CFTypeRef) { break }
-            AXUIElementSetMessagingTimeout(inner, 0.25)
+            AXUIElementSetMessagingTimeout(inner, backgroundTimeout)
             current = inner
             let classes = stringList(attribute(current, TerminalField.domClassListAttribute))
             if TerminalField.decides(classes) { break }
@@ -208,7 +316,7 @@ enum FocusedElementReader {
             if TerminalField.decides(nodeClasses) { break }
             guard let value = attribute(current, kAXParentAttribute) else { break }
             let parent = value as! AXUIElement
-            AXUIElementSetMessagingTimeout(parent, 0.25)
+            AXUIElementSetMessagingTimeout(parent, backgroundTimeout)
             let parentRole = stringAttribute(parent, kAXRoleAttribute)
             if parentRole == kAXWindowRole || parentRole == kAXApplicationRole || parentRole == "AXWebArea" {
                 break
@@ -247,10 +355,6 @@ enum FocusedElementReader {
         return nil
     }
 
-    private static func frontmostBundle() -> String {
-        NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
-    }
-
     private static func hasWebAreaAncestor(_ element: AXUIElement) -> Bool {
         var current = element
         for _ in 0..<64 {
@@ -264,10 +368,14 @@ enum FocusedElementReader {
         return false
     }
 
-    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    private static func copyValue(_ element: AXUIElement, _ name: String) -> (AXError, CFTypeRef?) {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
-        return value
+        let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        return (error, error == .success ? value : nil)
+    }
+
+    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        copyValue(element, name).1
     }
 
     private static func stringAttribute(_ element: AXUIElement, _ name: String) -> String? {
@@ -290,7 +398,7 @@ enum FocusedElementReader {
 enum TerminalLog {
     /// Bumped when the logging path changes, so Console and `strings` can
     /// prove which binary is running.
-    static let probe = "3"
+    static let probe = "4"
     private static let logger = Logger(subsystem: "com.ias.inputmethod.seto", category: "terminal")
     private static let oslog = OSLog(subsystem: "com.ias.inputmethod.seto", category: "terminal")
 

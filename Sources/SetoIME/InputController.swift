@@ -47,6 +47,10 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     private var anchoredClientToken: String?
     /// One handle() trace per activation, even when the client token is stable.
     private var loggedHandleForActivation = false
+    /// Drops a late accessibility answer after the field or the app has changed.
+    private var embeddedProbeGeneration = 0
+    /// The delayed probe must not be replaced by the key that is still inside handle().
+    private var embeddedProbeInFlight = false
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
@@ -60,18 +64,21 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         let clientID = (sender as? IMKTextInput)?.uniqueClientIdentifierString() ?? "-"
         TerminalLog.line("activate active=\(active ? 1 : 0) bundle=\(bundleIdentifier ?? "nil") client=\(clientID) trust=\(AXIsProcessTrusted() ? 1 : 0)")
         if !active {
-            let embedded = FocusedElementReader.embeddedTerminalFocus(bundleIdentifier: bundleIdentifier)
+            // VS Code cannot answer AX until this call returns, so the probe is async.
             beginInputContext(
                 bundleIdentifier: bundleIdentifier,
-                addressBar: FocusedElementReader.addressBarFocused(bundleIdentifier: bundleIdentifier),
-                embeddedTerminal: embedded == .terminal,
+                addressBar: TerminalField.isEmbeddedHost(bundleIdentifier)
+                    ? false
+                    : FocusedElementReader.addressBarFocused(bundleIdentifier: bundleIdentifier),
+                embeddedTerminal: false,
                 recheckEmbeddedTerminal: TerminalField.isEmbeddedHost(bundleIdentifier)
             )
-            if embedded == .unknown { embeddedReadAttempts = 1 }
+            if TerminalField.isEmbeddedHost(bundleIdentifier) {
+                requestEmbeddedTerminalFocus(bundleIdentifier)
+            }
         } else if TerminalField.isEmbeddedHost(bundleIdentifier) {
             // Same controller, new field inside VS Code. Bundle id did not change.
-            let embedded = FocusedElementReader.embeddedTerminalFocus(bundleIdentifier: bundleIdentifier)
-            applyEmbeddedFocus(bundleIdentifier, embedded)
+            requestEmbeddedTerminalFocus(bundleIdentifier)
         } else if TerminalField.isNativeTerminal(bundleIdentifier), !contextIsTerminal {
             beginInputContext(bundleIdentifier: bundleIdentifier)
         }
@@ -319,7 +326,21 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         // change still updates the mode before the shortcut reaches the app.
         guard fieldChanged || focusMoved || clientChanged || (pending && plainKey) else { return }
         _ = FocusedElementReader.consumeFocusDirty()
-        applyEmbeddedFocus(bundleIdentifier, FocusedElementReader.embeddedTerminalFocus(bundleIdentifier: bundleIdentifier))
+        requestEmbeddedTerminalFocus(bundleIdentifier)
+    }
+
+    /// Runs after the input call has returned, so VS Code can answer accessibility.
+    private func requestEmbeddedTerminalFocus(_ bundleIdentifier: String?) {
+        if embeddedProbeInFlight { return }
+        embeddedProbeInFlight = true
+        embeddedProbeGeneration += 1
+        let generation = embeddedProbeGeneration
+        FocusedElementReader.scheduleEmbeddedTerminalFocus(bundleIdentifier: bundleIdentifier) { [weak self] focus in
+            guard let self else { return }
+            self.embeddedProbeInFlight = false
+            guard generation == self.embeddedProbeGeneration else { return }
+            self.applyEmbeddedFocus(bundleIdentifier, focus)
+        }
     }
 
     /// Terminal policy matches Terminal.app: English and automatic conversion off.
@@ -339,6 +360,9 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             pendingEmbeddedTerminalCheck = nil
             let wantsTerminal = focus == .terminal
             guard wantsTerminal != contextIsTerminal else { return }
+            if wantsTerminal, let client = client(), !session.preedit.isEmpty {
+                apply(session.commitDisplayed(), client: client)
+            }
             beginInputContext(bundleIdentifier: bundleIdentifier, embeddedTerminal: wantsTerminal)
             updateModeStatus()
         }
@@ -378,7 +402,10 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         active = false
         anchoredClientToken = nil
         embeddedReadAttempts = 0
+        embeddedProbeGeneration += 1
+        embeddedProbeInFlight = false
         loggedHandleForActivation = false
+        FocusedElementReader.cancelEmbeddedProbes()
         TerminalLog.line("deactivate trust=\(AXIsProcessTrusted() ? 1 : 0)")
         let owner = ObjectIdentifier(self)
         MainActor.assumeIsolated {
