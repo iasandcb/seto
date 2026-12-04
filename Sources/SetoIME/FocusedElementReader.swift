@@ -40,13 +40,13 @@ enum FocusedElementReader {
         }
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: root).map(\.processIdentifier)
         let front = NSWorkspace.shared.frontmostApplication
-        var pids: [pid_t] = []
-        if let front, front.bundleIdentifier == root || front.bundleIdentifier == bundleIdentifier {
-            pids.append(front.processIdentifier)
-        }
-        for pid in running where !pids.contains(pid) {
-            pids.append(pid)
-        }
+        let frontPID: pid_t? = {
+            guard let front, front.bundleIdentifier == root || front.bundleIdentifier == bundleIdentifier else {
+                return nil
+            }
+            return front.processIdentifier
+        }()
+        let pids = (frontPID.map { [$0] } ?? []) + running.filter { $0 != frontPID }
         TerminalLog.line(
             "pids root=\(root) running=\(running.map(String.init).joined(separator: ",")) chosen=\(pids.map(String.init).joined(separator: ",")) frontmost=\(front?.processIdentifier ?? 0) frontBundle=\(front?.bundleIdentifier ?? "nil")"
         )
@@ -57,35 +57,70 @@ enum FocusedElementReader {
         }
         let serial = bumpProbeSerial()
         // The first delay lets activateServer/handle return so the client can answer AX.
-        let delays: [Double] = [0.08, 0.35, 0.8]
-        func attempt(_ index: Int) {
-            let wait = index == 0 ? delays[0] : delays[index] - delays[index - 1]
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) {
-                guard serial == currentProbeSerial() else { return }
-                let result = probeOffMain(pids: pids, attempt: index + 1)
-                guard serial == currentProbeSerial() else { return }
-                if result.focus == .unknown, index + 1 < delays.count {
-                    attempt(index + 1)
-                    return
-                }
-                DispatchQueue.main.async {
-                    guard serial == currentProbeSerial() else { return }
-                    if result.focus != .unknown {
-                        observeFocusChanges(pid: result.pid)
-                    }
-                    TerminalLog.line("result succeeded=\(result.approach) attempt=\(index + 1) pid=\(result.pid) decision=\(result.focus.logName)")
-                    completion(result.focus)
-                }
-            }
-        }
-        attempt(0)
+        // The probe object is what crosses threads. The completion stays inside it and
+        // runs only on the main queue, because it updates the input controller.
+        EmbeddedTerminalProbe(
+            serial: serial,
+            pids: pids,
+            delays: [0.08, 0.35, 0.8],
+            completion: completion
+        ).start()
     }
 
     static func cancelEmbeddedProbes() {
         _ = bumpProbeSerial()
     }
 
-    private struct ProbeResult {
+    /// Holds the caller's completion so only this object crosses to the background
+    /// queue. The completion itself runs on the main queue.
+    private final class EmbeddedTerminalProbe: @unchecked Sendable {
+        let serial: Int
+        let pids: [pid_t]
+        let delays: [Double]
+        let completion: (TerminalFocus) -> Void
+
+        init(serial: Int, pids: [pid_t], delays: [Double], completion: @escaping (TerminalFocus) -> Void) {
+            self.serial = serial
+            self.pids = pids
+            self.delays = delays
+            self.completion = completion
+        }
+
+        func start() {
+            step(0)
+        }
+
+        private func step(_ index: Int) {
+            let wait = index == 0 ? delays[0] : delays[index] - delays[index - 1]
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [self] in
+                guard self.serial == currentProbeSerial() else { return }
+                let result = probeOffMain(pids: self.pids, attempt: index + 1)
+                guard self.serial == currentProbeSerial() else { return }
+                if result.focus == .unknown, index + 1 < self.delays.count {
+                    self.step(index + 1)
+                    return
+                }
+                let focus = result.focus
+                let pid = result.pid
+                let approach = result.approach
+                let attempt = index + 1
+                DispatchQueue.main.async {
+                    self.deliver(focus: focus, pid: pid, approach: approach, attempt: attempt)
+                }
+            }
+        }
+
+        private func deliver(focus: TerminalFocus, pid: pid_t, approach: String, attempt: Int) {
+            guard serial == currentProbeSerial() else { return }
+            if focus != .unknown {
+                observeFocusChanges(pid: pid)
+            }
+            TerminalLog.line("result succeeded=\(approach) attempt=\(attempt) pid=\(pid) decision=\(focus.logName)")
+            completion(focus)
+        }
+    }
+
+    private struct ProbeResult: Sendable {
         var focus: TerminalFocus
         var pid: pid_t
         var approach: String
