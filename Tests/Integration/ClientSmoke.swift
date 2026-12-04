@@ -545,6 +545,65 @@ private func backspace(controller: SebeolInputController, client: SmokeClient) {
                 }
             }
         }
+        // VS Code's bundle is the editor and the terminal. The bundle stays
+        // Korean; only an xterm field (embeddedTerminal) starts in English,
+        // and the next editor context is Korean again. The preference gates
+        // both Terminal.app and that field.
+        do {
+            let saved = Preferences.terminalUsesEnglishDefaults
+            let savedAutoSwitch = Preferences.autoSwitch
+            Preferences.autoSwitch = true
+            let controller = SebeolInputController()
+            let hosts = [
+                "com.microsoft.VSCode",
+                "com.microsoft.VSCodeInsiders",
+                "com.vscodium",
+                "com.vscodium.VSCodiumInsiders",
+                "com.visualstudio.code.oss",
+                "com.todesktop.230313mzl4w4u92",
+            ]
+            Preferences.terminalUsesEnglishDefaults = true
+            for host in hosts {
+                for (embedded, expected) in [(false, "ㅅㅇㅎㄷ"), (true, "namu"), (false, "ㅅㅇㅎㄷ")] {
+                    cases += 1
+                    let client = SmokeClient()
+                    controller.beginInputContext(bundleIdentifier: host, embeddedTerminal: embedded)
+                    for raw in "namu" { precondition(press(raw, controller: controller, client: client)) }
+                    controller.commitComposition(client)
+                    if client.text != expected {
+                        print("FAIL embedded terminal host=\(host) embedded=\(embedded): \(client.text)")
+                        failures += 1
+                    }
+                }
+            }
+            let editor = SmokeClient()
+            cases += 1
+            controller.beginInputContext(bundleIdentifier: "com.apple.TextEdit", embeddedTerminal: true)
+            for raw in "namu" { precondition(press(raw, controller: controller, client: editor)) }
+            controller.commitComposition(editor)
+            if editor.text != "ㅅㅇㅎㄷ" {
+                print("FAIL embedded flag outside a host: \(editor.text)")
+                failures += 1
+            }
+            Preferences.terminalUsesEnglishDefaults = false
+            for (bundleID, embedded, expected) in [
+                ("com.apple.Terminal", false, "ㅅㅇㅎㄷ"),
+                ("com.microsoft.VSCode", true, "ㅅㅇㅎㄷ"),
+                ("com.todesktop.230313mzl4w4u92", true, "ㅅㅇㅎㄷ"),
+            ] {
+                cases += 1
+                let client = SmokeClient()
+                controller.beginInputContext(bundleIdentifier: bundleID, embeddedTerminal: embedded)
+                for raw in "namu" { precondition(press(raw, controller: controller, client: client)) }
+                controller.commitComposition(client)
+                if client.text != expected {
+                    print("FAIL terminal preference off bundle=\(bundleID) embedded=\(embedded): \(client.text)")
+                    failures += 1
+                }
+            }
+            Preferences.terminalUsesEnglishDefaults = saved
+            Preferences.autoSwitch = savedAutoSwitch
+        }
         // A browser address bar starts in English with automatic conversion
         // and typo correction off; the next context restores Korean and the
         // preferences.

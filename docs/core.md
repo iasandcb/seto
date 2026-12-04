@@ -93,7 +93,7 @@ Shift+Space는 Shift를 누른 뒤 다른 키를 치지 않았을 때만 전환�
 
 `SebeolInputController`는 키 이벤트를 받아 `Keymap`으로 물리 키의 QWERTY 문자를 구한 뒤 `Session`을 호출하고, 반환된 `FieldEdit`를 `IMKTextInput`의 삽입·표시 조합 API로 적용합니다. 화살표·Tab·Return·Esc·Home·End 등 탐색 키는 현재 입력을 확정한 뒤 앱으로 전달합니다. Command·Control·Option 조합도 조합을 확정하고 앱에 넘기며, Control+,와 Control+.는 각각 `←`, `→` 문자를 입력합니다. Backspace는 조합 중인 단어를 다시 읽고, 지울 키가 없으면 앱에 넘깁니다.
 
-입력 컨텍스트가 새로 시작되면 세션과 단어 문맥을 초기화합니다. 기본은 한글입니다. Terminal은 설정(기본 켜짐, Control+Shift+T)에 따라 영문으로 시작하고 자동 전환을 끕니다. Safari·Chrome 주소창은 영문으로 시작하고 자동 전환과 오타 교정을 끕니다. 주소창 감지는 접근성 권한이 필요하며(`FocusedElementReader`, `AddressBar`), 주소창이 아니었던 브라우저 컨텍스트는 처음 키 입력 때 한 번 더 확인합니다. 보안 입력에서는 진행 중 조합을 버리고 키 처리를 앱에 넘깁니다.
+입력 컨텍스트가 새로 시작되면 세션과 단어 문맥을 초기화합니다. 기본은 한글입니다. Terminal.app은 설정(기본 켜짐, Control+Shift+T)에 따라 영문으로 시작하고 자동 전환을 끕니다. Visual Studio Code·Insiders·VSCodium·Cursor도 같은 설정을 쓰지만, 앱 전체가 아니라 포커스된 xterm.js 입력 요소일 때만입니다. 편집기는 한글 동작을 유지합니다. 이 구분은 손쉬운 사용으로 DOM class(`xterm-helper-textarea`, `xterm`)를 읽고, class가 없으면 영문·한국어 접근성 이름만 보조로 봅니다(`TerminalField`, `FocusedElementReader`). Electron은 편집기와 터미널이 입력 클라이언트를 나누지 않을 수 있어, 첫 키·커서 이동·포커스 알림에서 한 번 더 확인합니다. Safari·Chrome 주소창은 영문으로 시작하고 자동 전환과 오타 교정을 끕니다. 주소창과 통합 터미널 감지는 접근성 권한이 필요하며, 주소창이 아니었던 브라우저 컨텍스트는 처음 키 입력 때 한 번 더 확인합니다. 보안 입력에서는 진행 중 조합을 버리고 키 처리를 앱에 넘깁니다.
 
 편집기가 IMK 이벤트 없이 조합을 끝내거나 커서를 옮기면(`reconcileComposition`) 텍스트를 고치지 않고 세션만 새로 시작합니다. 한글 자판을 바꾸거나 사전을 다시 불러오면 현재 표시를 확정한 뒤 새 세션을 만듭니다.
 
@@ -133,6 +133,7 @@ sequenceDiagram
 | 사전 판정 | 단어·약어·코드 토큰 판별 | `Lexicon` |
 | 오타 교정 | 확정 단어 교정, 다시 친 단어 기록 | `TypoCorrector`, `TypoLog` |
 | 주소창 감지 | Safari·Chrome 주소창 판별 | `AddressBar`, `FocusedElementReader` |
+| 통합 터미널 감지 | Terminal.app 번들, VS Code 계열 xterm 필드 | `TerminalField`, `FocusedElementReader` |
 | iOS 하드웨어 키 | USB HID 키 처리, 글자 단위 교체 | `HardwareKeymap`, `KeyboardReplacement` |
 
 전환 예시와 사용자 설정은 저장소 루트의 `README.md`에, 기본 조합·전환 동작 검증은 `Tests/Sebeol390CoreTests/SessionTests.swift`와 `TransitionCorpusTests.swift`에, Shift+Space 판정은 `ShiftSpaceToggleTrackerTests.swift`에 정리되어 있습니다.

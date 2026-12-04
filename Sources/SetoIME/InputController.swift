@@ -34,18 +34,29 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     /// browser may move accessibility focus after IMK activates, so the first
     /// typed key checks once more.
     private var pendingAddressBarCheck: String?
+    /// This context is Terminal.app or an embedded xterm field, even when the
+    /// English-default preference is off, so toggling that preference reapplies.
+    private var contextIsTerminal = false
+    /// VS Code keeps one input client for the editor and the terminal. The
+    /// first plain key, a caret jump, or an accessibility focus change reads
+    /// the focused element again.
+    private var pendingEmbeddedTerminalCheck: String?
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
-        // Browser address bars always start in English. Terminal behavior is
-        // configurable; other input contexts start in Korean.
-        // A fresh session
-        // also drops the previous field's English context and undo history.
+        // Browser address bars always start in English. Terminal.app does too
+        // when that preference is on. VS Code's editor and integrated terminal
+        // share a bundle, so only a focused xterm field uses terminal defaults.
+        // A fresh session also drops the previous field's English context and
+        // undo history.
         if !active {
             let bundleIdentifier = (sender as? IMKTextInput)?.bundleIdentifier()
+            let embedded = FocusedElementReader.embeddedTerminalFocus(bundleIdentifier: bundleIdentifier)
             beginInputContext(
                 bundleIdentifier: bundleIdentifier,
-                addressBar: FocusedElementReader.addressBarFocused(bundleIdentifier: bundleIdentifier)
+                addressBar: FocusedElementReader.addressBarFocused(bundleIdentifier: bundleIdentifier),
+                embeddedTerminal: embedded == .terminal,
+                recheckEmbeddedTerminal: TerminalField.isEmbeddedHost(bundleIdentifier)
             )
         }
         active = true
@@ -65,13 +76,26 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
 
     // Kept separate from IMK activation so the reset can be exercised by a
     // mock client without an InputMethodKit server connection.
-    func beginInputContext(bundleIdentifier: String? = nil, addressBar: Bool = false) {
-        let isTerminal = bundleIdentifier == "com.apple.Terminal"
-        let terminalUsesEnglishDefaults = isTerminal && Preferences.terminalUsesEnglishDefaults
+    // `embeddedTerminal` is the xterm field inside VS Code and its forks.
+    // Their bundle id alone stays Korean so the editor is unchanged.
+    func beginInputContext(
+        bundleIdentifier: String? = nil,
+        addressBar: Bool = false,
+        embeddedTerminal: Bool = false,
+        recheckEmbeddedTerminal: Bool = false
+    ) {
+        let terminalContext = TerminalField.isNativeTerminal(bundleIdentifier)
+            || (embeddedTerminal && TerminalField.isEmbeddedHost(bundleIdentifier))
+        contextIsTerminal = terminalContext
+        let terminalUsesEnglishDefaults = terminalContext && Preferences.terminalUsesEnglishDefaults
         let mode: Language = terminalUsesEnglishDefaults || addressBar ? .english : .korean
         contextAutoSwitchOverride = terminalUsesEnglishDefaults || addressBar ? false : nil
         contextCorrectsTyposOverride = addressBar ? false : nil
         pendingAddressBarCheck = !addressBar && AddressBar.isBrowser(bundleIdentifier) ? bundleIdentifier : nil
+        // The first plain key reads again, including when activation already
+        // saw the terminal: focus can move to the editor before that key.
+        pendingEmbeddedTerminalCheck = recheckEmbeddedTerminal && TerminalField.isEmbeddedHost(bundleIdentifier)
+            ? bundleIdentifier : nil
         session = Self.makeSession(mode: mode)
         session.autoSwitch = contextAutoSwitchOverride ?? Preferences.autoSwitch
         session.correctsTypos = contextCorrectsTyposOverride ?? Preferences.correctsTypos
@@ -87,7 +111,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event, let client = sender as? IMKTextInput else { return false }
-        reconcileComposition(client: client)
+        let fieldChanged = reconcileComposition(client: client)
         if event.type == .flagsChanged {
             if IsSecureEventInputEnabled() {
                 apply(session.discard(), client: client)
@@ -111,8 +135,9 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             apply(session.discard(), client: client)
             return false
         }
-        if let browser = pendingAddressBarCheck,
-           flags.intersection([.command, .control, .option]).isEmpty {
+        let plainKey = flags.intersection([.command, .control, .option]).isEmpty
+        refreshEmbeddedTerminal(client: client, fieldChanged: fieldChanged, plainKey: plainKey)
+        if let browser = pendingAddressBarCheck, plainKey {
             pendingAddressBarCheck = nil
             if FocusedElementReader.addressBarFocused(bundleIdentifier: browser) {
                 beginInputContext(bundleIdentifier: browser, addressBar: true)
@@ -222,11 +247,13 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     /// Editors can end a mark or move the caret without an IMK event. Terminal
     /// can handle Return itself while English is unmarked, leaving the previous
     /// command in our token (ls + ls → ㅈㄴㅈㄴ). Start fresh without editing
-    /// text or recording a retype from a token we no longer own.
-    private func reconcileComposition(client: IMKTextInput) {
-        guard clientUpdateDepth == 0 else { return }
+    /// text or recording a retype from a token we no longer own. The reset keeps
+    /// the current language; a true result tells the embedded-terminal check
+    /// that the field may have changed.
+    private func reconcileComposition(client: IMKTextInput) -> Bool {
+        guard clientUpdateDepth == 0 else { return false }
         if session.preedit.isEmpty {
-            guard let expected = unmarkedSelection else { return }
+            guard let expected = unmarkedSelection else { return false }
             let selection = client.selectedRange()
             // Chrome editors may report either the old caret (before our
             // insertion) or an optimistic caret beyond it after replacing
@@ -241,14 +268,35 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             // the caret is unchanged and the next key replaces the selection,
             // so this is not a move. Restarting here split drive into dr모e.
             guard selection.location != NSNotFound, selection != expected, !selectionIsOwnEdit,
-                  inlineCompletion(client: client) == nil else { return }
+                  inlineCompletion(client: client) == nil else { return false }
         } else {
             let mark = client.markedRange()
-            guard mark.location == NSNotFound || mark.length == 0 else { return }
+            guard mark.location == NSNotFound || mark.length == 0 else { return false }
         }
         session = Self.makeSession(mode: session.mode)
         unmarkedSelection = nil
         unmarkedSelectionAdvance = 0
+        return true
+    }
+
+    /// Electron often keeps one text-input client for the whole window, so
+    /// moving from the editor to the terminal does not activate a new IMK
+    /// context. Read accessibility only when focus may have changed.
+    private func refreshEmbeddedTerminal(client: IMKTextInput, fieldChanged: Bool, plainKey: Bool) {
+        guard let bundleIdentifier = client.bundleIdentifier(), TerminalField.isEmbeddedHost(bundleIdentifier) else { return }
+        let focusMoved = FocusedElementReader.hasPendingFocusChange()
+        let pending = pendingEmbeddedTerminalCheck != nil
+        // A shortcut must not spend the one cold-tree recheck. A real focus
+        // change still updates the mode before the shortcut reaches the app.
+        guard fieldChanged || focusMoved || (pending && plainKey) else { return }
+        _ = FocusedElementReader.consumeFocusDirty()
+        pendingEmbeddedTerminalCheck = nil
+        let focus = FocusedElementReader.embeddedTerminalFocus(bundleIdentifier: bundleIdentifier)
+        guard focus == .terminal || focus == .plain else { return }
+        let wantsTerminal = focus == .terminal
+        guard wantsTerminal != contextIsTerminal else { return }
+        beginInputContext(bundleIdentifier: bundleIdentifier, embeddedTerminal: wantsTerminal)
+        updateModeStatus()
     }
 
     /// A selection the app made right after our caret while no Hangul is
@@ -432,9 +480,13 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
 
     private func toggleTerminalDefaults() {
         Preferences.terminalUsesEnglishDefaults.toggle()
-        guard let client = client(), client.bundleIdentifier() == "com.apple.Terminal" else { return }
+        guard contextIsTerminal, let client = client() else { return }
         apply(session.commitDisplayed(), client: client)
-        beginInputContext(bundleIdentifier: "com.apple.Terminal")
+        let bundleIdentifier = client.bundleIdentifier()
+        beginInputContext(
+            bundleIdentifier: bundleIdentifier,
+            embeddedTerminal: TerminalField.isEmbeddedHost(bundleIdentifier)
+        )
         updateModeStatus()
     }
 
