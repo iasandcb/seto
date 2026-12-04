@@ -39,7 +39,18 @@ public enum TerminalField {
     }
 
     public static func isEmbeddedHost(_ bundleIdentifier: String?) -> Bool {
-        bundleIdentifier.map(embeddedHostBundleIdentifiers.contains) ?? false
+        embeddedHostRoot(bundleIdentifier) != nil
+    }
+
+    /// Electron helper processes (`….helper`, `….helper.Renderer`) are the same
+    /// app. Accessibility for the web tree lives in the main process.
+    public static func embeddedHostRoot(_ bundleIdentifier: String?) -> String? {
+        guard let bundleIdentifier else { return nil }
+        if embeddedHostBundleIdentifiers.contains(bundleIdentifier) { return bundleIdentifier }
+        for host in embeddedHostBundleIdentifiers where bundleIdentifier.hasPrefix(host + ".") {
+            return host
+        }
+        return nil
     }
 
     /// Class lists walk from the focused node toward the window. The first
@@ -65,18 +76,24 @@ public enum TerminalField {
         if acceptsTerminalLabel(role), accessibilityLabels.contains(where: matchesTerminalLabel) {
             return .terminal
         }
+        // DOM classes came back and none of them is the terminal or the editor.
         if domClassChain.contains(where: { !$0.isEmpty }) { return .plain }
-        if let role, !textEntryRoles.contains(role) {
-            // A web area's document title is not the field. Ask again once the
-            // inner textarea exists. Any other non-text role is a real answer.
-            if role == "AXWebArea" || role == "AXScrollArea" { return .unknown }
-            return .plain
+        // A window or group with no class list is Chromium before the web tree
+        // exists. It is not proof that focus is the editor.
+        if isShallowContainer(role) { return .unknown }
+        if let role, textEntryRoles.contains(role) {
+            return accessibilityLabels.isEmpty ? .unknown : .plain
         }
-        if !accessibilityLabels.isEmpty { return .plain }
-        return .unknown
+        if role != nil { return .plain }
+        return accessibilityLabels.isEmpty ? .unknown : .plain
     }
 
     private static let textEntryRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
+    /// Roles Electron shows for the window until the web accessibility tree is on.
+    private static let shallowContainerRoles: Set<String> = [
+        "AXGroup", "AXWindow", "AXSplitGroup", "AXLayoutArea", "AXUnknown",
+        "AXGenericElement", "AXScrollArea", "AXWebArea", "AXApplication", "AXBrowser",
+    ]
 
     private static func isXterm(_ classes: [String]) -> Bool {
         classes.contains(xtermHelperTextareaClass) || classes.contains(xtermRootClass)
@@ -86,11 +103,17 @@ public enum TerminalField {
         classes.contains(editorTextareaClass) || classes.contains(editorRootClass)
     }
 
-    /// A web area's title is not the field's name. Only a text field can fall
-    /// back to the label xterm and VS Code put on the helper textarea.
+    /// A web area's title is not the field's name. A text field can fall back
+    /// to the label xterm and VS Code put on the helper textarea. The xterm
+    /// root is often an AXGroup with that same label once the tree exists.
     private static func acceptsTerminalLabel(_ role: String?) -> Bool {
         guard let role else { return true }
-        return textEntryRoles.contains(role)
+        return textEntryRoles.contains(role) || role == "AXGroup"
+    }
+
+    private static func isShallowContainer(_ role: String?) -> Bool {
+        guard let role else { return true }
+        return shallowContainerRoles.contains(role)
     }
 
     /// English and Korean VS Code strings. Other locales need the CSS class,

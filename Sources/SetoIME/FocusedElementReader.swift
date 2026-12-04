@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import os
 import SetoCore
 
 /// Reads the system-wide focused element through Accessibility. Without the
@@ -16,19 +17,49 @@ enum FocusedElementReader {
     static func addressBarFocused(bundleIdentifier: String?) -> Bool {
         guard AddressBar.isBrowser(bundleIdentifier) else { return false }
         guard trusted(prompt: true) else { return false }
-        guard let element = applicationFocus(bundleIdentifier: bundleIdentifier) else { return false }
+        guard let element = applicationFocus(bundleIdentifier: bundleIdentifier, wake: .chrome) else { return false }
         return AddressBar.contains(snapshot(element), bundleIdentifier: bundleIdentifier)
     }
 
     /// VS Code and its forks are one bundle for the editor and the terminal.
     /// English defaults apply only when the focused node is xterm.js.
+    /// Chromium hides the web tree until an assistive client sets
+    /// AXManualAccessibility and, on Electron, AXEnhancedUserInterface.
     static func embeddedTerminalFocus(bundleIdentifier: String?) -> TerminalFocus {
-        guard TerminalField.isEmbeddedHost(bundleIdentifier) else { return .plain }
-        guard trusted(prompt: true) else { return .unknown }
-        guard let element = applicationFocus(bundleIdentifier: bundleIdentifier) else { return .unknown }
-        observeFocusChanges(bundleIdentifier: bundleIdentifier)
+        guard let root = TerminalField.embeddedHostRoot(bundleIdentifier) else {
+            TerminalLog.line("skip bundle=\(bundleIdentifier ?? "nil") host=0 trust=\(AXIsProcessTrusted() ? 1 : 0)")
+            return .plain
+        }
+        guard trusted(prompt: true) else {
+            TerminalLog.line("bundle=\(bundleIdentifier ?? "nil") root=\(root) trust=0 decision=unknown")
+            return .unknown
+        }
+        guard let pid = processIdentifier(root) else {
+            TerminalLog.line("bundle=\(bundleIdentifier ?? "nil") root=\(root) trust=1 pid=missing frontmost=\(frontmostBundle()) decision=unknown")
+            return .unknown
+        }
+        let app = AXUIElementCreateApplication(pid.pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        let wake = wakeEmbeddedTree(app)
+        guard let value = attribute(app, kAXFocusedUIElementAttribute) else {
+            TerminalLog.line("bundle=\(bundleIdentifier ?? "nil") pid=\(pid.pid) source=\(pid.source) trust=1 \(wake) focused=missing decision=unknown")
+            return .unknown
+        }
+        let element = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        observeFocusChanges(pid: pid.pid)
         focusDirty = false
-        return classify(deepestFocus(element))
+        let start = deepestFocus(element)
+        let probe = inspect(start)
+        let decision = TerminalField.classify(
+            domClassChain: probe.classes,
+            role: probe.role,
+            accessibilityLabels: probe.labels
+        )
+        TerminalLog.line(
+            "bundle=\(bundleIdentifier ?? "nil") root=\(root) pid=\(pid.pid) source=\(pid.source) trust=1 \(wake) role=\(probe.role ?? "-") subrole=\(probe.subrole ?? "-") roleDescription=\(TerminalLog.clip(probe.roleDescription)) classes=\(probe.classText) title=\(TerminalLog.clip(probe.title)) description=\(TerminalLog.clip(probe.descriptionText)) decision=\(decision.logName)"
+        )
+        return decision
     }
 
     static func hasPendingFocusChange() -> Bool {
@@ -58,30 +89,57 @@ enum FocusedElementReader {
 
     /// Electron reports DOM focus moves on the application element once the
     /// accessibility tree is awake. One observer covers every window of that pid.
-    private static func observeFocusChanges(bundleIdentifier: String?) {
-        guard let pid = processIdentifier(bundleIdentifier), pid != observedPID else { return }
+    private static func observeFocusChanges(pid: pid_t) {
+        guard pid != observedPID else { return }
         if let observer {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
             AXObserverRemoveNotification(observer, AXUIElementCreateApplication(observedPID), kAXFocusedUIElementChangedNotification as CFString)
         }
         var created: AXObserver?
-        guard AXObserverCreate(pid, focusCallback, &created) == .success, let created else { return }
+        guard AXObserverCreate(pid, focusCallback, &created) == .success, let created else {
+            TerminalLog.line("observer pid=\(pid) create=failed")
+            return
+        }
         let app = AXUIElementCreateApplication(pid)
-        guard AXObserverAddNotification(created, app, kAXFocusedUIElementChangedNotification as CFString, nil) == .success else { return }
+        let added = AXObserverAddNotification(created, app, kAXFocusedUIElementChangedNotification as CFString, nil)
+        guard added == .success else {
+            TerminalLog.line("observer pid=\(pid) add=\(added.rawValue)")
+            return
+        }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
         observer = created
         observedPID = pid
     }
 
-    private static func applicationFocus(bundleIdentifier: String?) -> AXUIElement? {
+    /// Ask Chromium to build the web accessibility tree. AXDOMClassList is not
+    /// present on the native window group until this happens. Both attributes
+    /// are set on every probe: the tree can go back to sleep, and the first
+    /// read after waking is often still the shallow tree.
+    private static func wakeEmbeddedTree(_ app: AXUIElement) -> String {
+        let manual = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        let enhanced = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        var windowNote = "window=missing"
+        if let value = attribute(app, kAXFocusedWindowAttribute) {
+            let window = value as! AXUIElement
+            AXUIElementSetMessagingTimeout(window, 0.25)
+            let windowManual = AXUIElementSetAttributeValue(window, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            let windowEnhanced = AXUIElementSetAttributeValue(window, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            windowNote = "manualWindow=\(windowManual.rawValue) enhancedWindow=\(windowEnhanced.rawValue)"
+        }
+        return "manual=\(manual.rawValue) enhancedApp=\(enhanced.rawValue) \(windowNote)"
+    }
+
+    private enum TreeWake {
+        /// Chrome's omnibox. Manual accessibility once per pid; the enhanced
+        /// flag makes Chrome show its automation banner.
+        case chrome
+    }
+
+    private static func applicationFocus(bundleIdentifier: String?, wake: TreeWake) -> AXUIElement? {
         guard let pid = processIdentifier(bundleIdentifier) else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        // Chrome and Electron build the native accessibility tree only for
-        // assistive clients. This asks them to keep it. Other apps ignore it.
-        // AXEnhancedUserInterface is left unset: Chrome treats that as a
-        // screen-reader session and shows its automation banner.
-        if enablesChromiumAccessibility(bundleIdentifier), enabledPID != pid {
-            enabledPID = pid
+        let app = AXUIElementCreateApplication(pid.pid)
+        if wake == .chrome, enabledPID != pid.pid {
+            enabledPID = pid.pid
             AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         }
         // A cold tree can take longer than 0.1s on the first query.
@@ -92,34 +150,60 @@ enum FocusedElementReader {
         return element
     }
 
-    /// The web contents are often the focused node, with the textarea as that
-    /// node's own focused child.
+    /// The web contents are often the focused node. Keyboard focus is that
+    /// node's focused child, sometimes several groups down.
     private static func deepestFocus(_ element: AXUIElement) -> AXUIElement {
-        let role = stringAttribute(element, kAXRoleAttribute)
-        guard role == "AXWebArea" || role == "AXScrollArea" || role == "AXGroup",
-              let value = attribute(element, kAXFocusedUIElementAttribute) else { return element }
-        let inner = value as! AXUIElement
-        AXUIElementSetMessagingTimeout(inner, 0.25)
-        if stringAttribute(inner, kAXRoleAttribute) == role { return element }
-        return inner
+        var current = element
+        for _ in 0..<10 {
+            let role = stringAttribute(current, kAXRoleAttribute)
+            let container = role.map { containerRoles.contains($0) } ?? true
+            guard container, let value = attribute(current, kAXFocusedUIElementAttribute) else { break }
+            let inner = value as! AXUIElement
+            if CFEqual(inner as CFTypeRef, current as CFTypeRef) { break }
+            AXUIElementSetMessagingTimeout(inner, 0.25)
+            current = inner
+            let classes = stringList(attribute(current, TerminalField.domClassListAttribute))
+            if TerminalField.decides(classes) { break }
+        }
+        return current
     }
 
-    private static func classify(_ start: AXUIElement) -> TerminalFocus {
-        var chain: [[String]] = []
-        var labels: [String] = []
+    private static let containerRoles: Set<String> = [
+        "AXWebArea", "AXScrollArea", "AXGroup", "AXSplitGroup", "AXLayoutArea",
+        "AXBrowser", "AXUnknown", "AXGenericElement", "AXWindow", "AXApplication",
+    ]
+
+    private struct Probe {
+        var role: String?
+        var subrole: String?
+        var roleDescription: String?
+        var classes: [[String]]
+        var title: String?
+        var descriptionText: String?
+        var labels: [String] {
+            [descriptionText, title].compactMap { value in
+                guard let value, !value.isEmpty else { return nil }
+                return value
+            }
+        }
+        var classText: String {
+            let joined = classes.flatMap { $0 }.joined(separator: ",")
+            return joined.isEmpty ? "-" : TerminalLog.clip(joined, limit: 240)
+        }
+    }
+
+    private static func inspect(_ start: AXUIElement) -> Probe {
+        var classes: [[String]] = []
         var current = start
         let role = stringAttribute(start, kAXRoleAttribute)
-        for index in 0..<8 {
-            let classes = stringList(attribute(current, TerminalField.domClassListAttribute))
-            if index == 0 {
-                for name in [kAXDescriptionAttribute, kAXTitleAttribute] {
-                    if let label = stringAttribute(current, name), !label.isEmpty {
-                        labels.append(label)
-                    }
-                }
-            }
-            chain.append(classes)
-            if TerminalField.decides(classes) { break }
+        let subrole = stringAttribute(start, kAXSubroleAttribute)
+        let roleDescription = stringAttribute(start, kAXRoleDescriptionAttribute)
+        let descriptionText = stringAttribute(start, kAXDescriptionAttribute)
+        let title = stringAttribute(start, kAXTitleAttribute)
+        for _ in 0..<10 {
+            let nodeClasses = stringList(attribute(current, TerminalField.domClassListAttribute))
+            classes.append(nodeClasses)
+            if TerminalField.decides(nodeClasses) { break }
             guard let value = attribute(current, kAXParentAttribute) else { break }
             let parent = value as! AXUIElement
             AXUIElementSetMessagingTimeout(parent, 0.25)
@@ -129,11 +213,14 @@ enum FocusedElementReader {
             }
             current = parent
         }
-        return TerminalField.classify(domClassChain: chain, role: role, accessibilityLabels: labels)
-    }
-
-    private static func enablesChromiumAccessibility(_ bundleIdentifier: String?) -> Bool {
-        bundleIdentifier == "com.google.Chrome" || TerminalField.isEmbeddedHost(bundleIdentifier)
+        return Probe(
+            role: role,
+            subrole: subrole,
+            roleDescription: roleDescription,
+            classes: classes,
+            title: title,
+            descriptionText: descriptionText
+        )
     }
 
     private static func snapshot(_ element: AXUIElement) -> FocusedElement {
@@ -147,12 +234,19 @@ enum FocusedElementReader {
     }
 
     /// The frontmost app when it is the client, otherwise its first instance.
-    private static func processIdentifier(_ bundleIdentifier: String?) -> pid_t? {
+    private static func processIdentifier(_ bundleIdentifier: String?) -> (pid: pid_t, source: String)? {
         guard let bundleIdentifier else { return nil }
         if let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == bundleIdentifier {
-            return front.processIdentifier
+            return (front.processIdentifier, "frontmost")
         }
-        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first?.processIdentifier
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first {
+            return (running.processIdentifier, "running")
+        }
+        return nil
+    }
+
+    private static func frontmostBundle() -> String {
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
     }
 
     private static func hasWebAreaAncestor(_ element: AXUIElement) -> Bool {
@@ -188,5 +282,31 @@ enum FocusedElementReader {
             return text.split(whereSeparator: \.isWhitespace).map(String.init)
         }
         return []
+    }
+}
+
+enum TerminalLog {
+    private static let logger = Logger(subsystem: "com.ias.inputmethod.seto", category: "terminal")
+
+    static func line(_ message: String) {
+        NSLog("Seto.terminal %@", message)
+        logger.info("\(message, privacy: .public)")
+    }
+
+    static func clip(_ value: String?, limit: Int = 160) -> String {
+        guard let value, !value.isEmpty else { return "-" }
+        let single = value.replacingOccurrences(of: "\n", with: " ")
+        guard single.count > limit else { return single }
+        return String(single.prefix(limit)) + "…"
+    }
+}
+
+private extension TerminalFocus {
+    var logName: String {
+        switch self {
+        case .terminal: "terminal"
+        case .plain: "plain"
+        case .unknown: "unknown"
+        }
     }
 }

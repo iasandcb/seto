@@ -22,7 +22,10 @@ import Testing
         #expect(TerminalField.isEmbeddedHost(bundle))
         #expect(!TerminalField.isNativeTerminal(bundle))
     }
-    #expect(!TerminalField.isEmbeddedHost("com.microsoft.VSCode.helper"))
+    #expect(TerminalField.isEmbeddedHost("com.microsoft.VSCode.helper"))
+    #expect(TerminalField.embeddedHostRoot("com.microsoft.VSCode.helper.Renderer") == "com.microsoft.VSCode")
+    #expect(TerminalField.embeddedHostRoot("com.todesktop.230313mzl4w4u92.helper") == "com.todesktop.230313mzl4w4u92")
+    #expect(!TerminalField.isEmbeddedHost("com.microsoft.VSCodeExtra"))
     #expect(!TerminalField.isEmbeddedHost(nil))
 }
 
@@ -81,6 +84,13 @@ import Testing
     #expect(TerminalField.classify(domClassChain: [[]], role: "AXList", accessibilityLabels: ["Terminal 1 bash"]) == .plain)
     #expect(TerminalField.classify(domClassChain: [[]], role: "AXTextArea", accessibilityLabels: []) == .unknown)
     #expect(TerminalField.classify(domClassChain: [[]], role: "AXWebArea", accessibilityLabels: ["Visual Studio Code"]) == .unknown)
+}
+
+@Test func shallowElectronContainerIsNotTheEditor() {
+    #expect(TerminalField.classify(domClassChain: [[]], role: "AXGroup", accessibilityLabels: []) == .unknown)
+    #expect(TerminalField.classify(domClassChain: [[]], role: "AXWindow", accessibilityLabels: ["Visual Studio Code"]) == .unknown)
+    #expect(TerminalField.classify(domClassChain: [[]], role: "AXGroup", accessibilityLabels: ["Terminal 1, zsh"]) == .terminal)
+    #expect(TerminalField.classify(domClassChain: [[]], role: "AXGroup", accessibilityLabels: ["터미널 1"]) == .terminal)
 }
 
 @Test func editorClassBeatsALaterXtermAncestor() {

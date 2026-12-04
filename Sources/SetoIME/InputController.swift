@@ -38,9 +38,13 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     /// English-default preference is off, so toggling that preference reapplies.
     private var contextIsTerminal = false
     /// VS Code keeps one input client for the editor and the terminal. The
-    /// first plain key, a caret jump, or an accessibility focus change reads
-    /// the focused element again.
+    /// first plain key, a caret jump, a new input client, or an accessibility
+    /// focus change reads the focused element again.
     private var pendingEmbeddedTerminalCheck: String?
+    /// Inconclusive accessibility reads. A shallow Electron tree is not treated
+    /// as the editor, so the next keys try again until the web tree answers.
+    private var embeddedReadAttempts = 0
+    private var anchoredClientToken: String?
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
@@ -49,8 +53,8 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         // share a bundle, so only a focused xterm field uses terminal defaults.
         // A fresh session also drops the previous field's English context and
         // undo history.
+        let bundleIdentifier = resolvedBundle(sender as? IMKTextInput)
         if !active {
-            let bundleIdentifier = (sender as? IMKTextInput)?.bundleIdentifier()
             let embedded = FocusedElementReader.embeddedTerminalFocus(bundleIdentifier: bundleIdentifier)
             beginInputContext(
                 bundleIdentifier: bundleIdentifier,
@@ -58,6 +62,13 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
                 embeddedTerminal: embedded == .terminal,
                 recheckEmbeddedTerminal: TerminalField.isEmbeddedHost(bundleIdentifier)
             )
+            if embedded == .unknown { embeddedReadAttempts = 1 }
+        } else if TerminalField.isEmbeddedHost(bundleIdentifier) {
+            // Same controller, new field inside VS Code. Bundle id did not change.
+            let embedded = FocusedElementReader.embeddedTerminalFocus(bundleIdentifier: bundleIdentifier)
+            applyEmbeddedFocus(bundleIdentifier, embedded)
+        } else if TerminalField.isNativeTerminal(bundleIdentifier), !contextIsTerminal {
+            beginInputContext(bundleIdentifier: bundleIdentifier)
         }
         active = true
         let owner = ObjectIdentifier(self)
@@ -99,6 +110,9 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         session = Self.makeSession(mode: mode)
         session.autoSwitch = contextAutoSwitchOverride ?? Preferences.autoSwitch
         session.correctsTypos = contextCorrectsTyposOverride ?? Preferences.correctsTypos
+        TerminalLog.line(
+            "context bundle=\(bundleIdentifier ?? "nil") terminal=\(terminalContext ? 1 : 0) englishDefaults=\(terminalUsesEnglishDefaults ? 1 : 0) mode=\(mode == .english ? "english" : "korean") autoSwitch=\(session.autoSwitch ? 1 : 0)"
+        )
         sawCapsLockDown = false
         unmarkedSelection = nil
         unmarkedSelectionAdvance = 0
@@ -136,7 +150,8 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             return false
         }
         let plainKey = flags.intersection([.command, .control, .option]).isEmpty
-        refreshEmbeddedTerminal(client: client, fieldChanged: fieldChanged, plainKey: plainKey)
+        let clientChanged = clientTokenChanged(client)
+        refreshEmbeddedTerminal(client: client, fieldChanged: fieldChanged, plainKey: plainKey, clientChanged: clientChanged)
         if let browser = pendingAddressBarCheck, plainKey {
             pendingAddressBarCheck = nil
             if FocusedElementReader.addressBarFocused(bundleIdentifier: browser) {
@@ -281,22 +296,59 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
 
     /// Electron often keeps one text-input client for the whole window, so
     /// moving from the editor to the terminal does not activate a new IMK
-    /// context. Read accessibility only when focus may have changed.
-    private func refreshEmbeddedTerminal(client: IMKTextInput, fieldChanged: Bool, plainKey: Bool) {
-        guard let bundleIdentifier = client.bundleIdentifier(), TerminalField.isEmbeddedHost(bundleIdentifier) else { return }
+    /// context. Read accessibility when that client changes, when focus moves,
+    /// or while the web tree has not answered yet.
+    private func refreshEmbeddedTerminal(client: IMKTextInput, fieldChanged: Bool, plainKey: Bool, clientChanged: Bool) {
+        let bundleIdentifier = resolvedBundle(client)
+        guard TerminalField.isEmbeddedHost(bundleIdentifier) else { return }
         let focusMoved = FocusedElementReader.hasPendingFocusChange()
         let pending = pendingEmbeddedTerminalCheck != nil
-        // A shortcut must not spend the one cold-tree recheck. A real focus
+        // A shortcut must not spend a cold-tree retry. A real focus or client
         // change still updates the mode before the shortcut reaches the app.
-        guard fieldChanged || focusMoved || (pending && plainKey) else { return }
+        guard fieldChanged || focusMoved || clientChanged || (pending && plainKey) else { return }
         _ = FocusedElementReader.consumeFocusDirty()
-        pendingEmbeddedTerminalCheck = nil
-        let focus = FocusedElementReader.embeddedTerminalFocus(bundleIdentifier: bundleIdentifier)
-        guard focus == .terminal || focus == .plain else { return }
-        let wantsTerminal = focus == .terminal
-        guard wantsTerminal != contextIsTerminal else { return }
-        beginInputContext(bundleIdentifier: bundleIdentifier, embeddedTerminal: wantsTerminal)
-        updateModeStatus()
+        applyEmbeddedFocus(bundleIdentifier, FocusedElementReader.embeddedTerminalFocus(bundleIdentifier: bundleIdentifier))
+    }
+
+    /// Terminal policy matches Terminal.app: English and automatic conversion off.
+    /// An inconclusive read keeps the current session and tries again.
+    private func applyEmbeddedFocus(_ bundleIdentifier: String?, _ focus: TerminalFocus) {
+        switch focus {
+        case .unknown:
+            embeddedReadAttempts += 1
+            if embeddedReadAttempts < 8 {
+                pendingEmbeddedTerminalCheck = bundleIdentifier
+            } else {
+                pendingEmbeddedTerminalCheck = nil
+                TerminalLog.line("inconclusive bundle=\(bundleIdentifier ?? "nil") reads=\(embeddedReadAttempts)")
+            }
+        case .terminal, .plain:
+            embeddedReadAttempts = 0
+            pendingEmbeddedTerminalCheck = nil
+            let wantsTerminal = focus == .terminal
+            guard wantsTerminal != contextIsTerminal else { return }
+            beginInputContext(bundleIdentifier: bundleIdentifier, embeddedTerminal: wantsTerminal)
+            updateModeStatus()
+        }
+    }
+
+    /// IMK's bundle id is the app, not the field. The client token changes when
+    /// Electron actually swaps text clients inside that app.
+    private func clientTokenChanged(_ client: IMKTextInput) -> Bool {
+        let token = (client.bundleIdentifier() ?? "") + "\n" + (client.uniqueClientIdentifierString() ?? "")
+        if token == anchoredClientToken { return false }
+        let changed = anchoredClientToken != nil
+        anchoredClientToken = token
+        return changed
+    }
+
+    private func resolvedBundle(_ client: IMKTextInput?) -> String? {
+        if let identifier = client?.bundleIdentifier(), !identifier.isEmpty { return identifier }
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        if let front {
+            TerminalLog.line("client bundle missing frontmost=\(front)")
+        }
+        return front
     }
 
     /// A selection the app made right after our caret while no Hangul is
@@ -312,6 +364,8 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     override func deactivateServer(_ sender: Any!) {
         commitComposition(sender)
         active = false
+        anchoredClientToken = nil
+        embeddedReadAttempts = 0
         let owner = ObjectIdentifier(self)
         MainActor.assumeIsolated {
             ModeStatusItem.shared.hide(owner: owner)
