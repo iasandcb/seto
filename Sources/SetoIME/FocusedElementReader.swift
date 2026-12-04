@@ -17,7 +17,7 @@ enum FocusedElementReader {
         var handler: (() -> Void)?
         func fire() { handler?() }
     }
-    nonisolated(unsafe) private static let focusWatch = FocusWatchBox()
+    private static let focusWatch = FocusWatchBox()
 
     static func addressBarFocused(bundleIdentifier: String?) -> Bool {
         guard AddressBar.isBrowser(bundleIdentifier) else { return false }
