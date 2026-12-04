@@ -11,8 +11,13 @@ enum FocusedElementReader {
     nonisolated(unsafe) private static var observer: AXObserver?
     nonisolated(unsafe) private static var observedPID: pid_t = 0
     /// Set from the accessibility callback when focus moves inside the embedded
-    /// editor. The key path reads it; the callback itself does not call AX.
+    /// editor. The callback does not call AX; the main queue runs the handler.
     nonisolated(unsafe) private static var focusDirty = false
+    private final class FocusWatchBox: @unchecked Sendable {
+        var handler: (() -> Void)?
+        func fire() { handler?() }
+    }
+    nonisolated(unsafe) private static let focusWatch = FocusWatchBox()
 
     static func addressBarFocused(bundleIdentifier: String?) -> Bool {
         guard AddressBar.isBrowser(bundleIdentifier) else { return false }
@@ -205,6 +210,26 @@ enum FocusedElementReader {
 
     private static let focusCallback: AXObserverCallback = { _, _, _, _ in
         focusDirty = true
+        DispatchQueue.main.async {
+            focusWatch.fire()
+        }
+    }
+
+    /// Installs the focus observer off the input-method callback. Mouse clicks
+    /// inside Electron do not activate a new IMK context, so this notification
+    /// is what starts a probe.
+    static func watchEmbeddedHost(bundleIdentifier: String?, handler: @escaping () -> Void) {
+        focusWatch.handler = handler
+        guard let root = TerminalField.embeddedHostRoot(bundleIdentifier), trusted(prompt: false) else { return }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: root).map(\.processIdentifier)
+        let front = NSWorkspace.shared.frontmostApplication
+        let pid = (front?.bundleIdentifier == root || front?.bundleIdentifier == bundleIdentifier)
+            ? front?.processIdentifier
+            : running.first
+        guard let pid, pid != 0 else { return }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.08) {
+            installObserver(pid: pid)
+        }
     }
 
     private static func trusted(prompt: Bool) -> Bool {
@@ -221,11 +246,15 @@ enum FocusedElementReader {
     /// Electron reports DOM focus moves on the application element once the
     /// accessibility tree is awake. One observer covers every window of that pid.
     private static func observeFocusChanges(pid: pid_t) {
-        guard pid != observedPID else { return }
-        if let observer {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-            AXObserverRemoveNotification(observer, AXUIElementCreateApplication(observedPID), kAXFocusedUIElementChangedNotification as CFString)
+        DispatchQueue.global(qos: .userInitiated).async {
+            installObserver(pid: pid)
         }
+    }
+
+    /// AXObserverCreate talks to the app, so it stays off the input callback.
+    /// The run-loop source is added on the main thread, where the callback runs.
+    private static func installObserver(pid: pid_t) {
+        if pid == observedPID, observer != nil { return }
         var created: AXObserver?
         guard AXObserverCreate(pid, focusCallback, &created) == .success, let created else {
             TerminalLog.line("observer pid=\(pid) create=failed")
@@ -237,9 +266,16 @@ enum FocusedElementReader {
             TerminalLog.line("observer pid=\(pid) add=\(added.rawValue)")
             return
         }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
-        observer = created
-        observedPID = pid
+        DispatchQueue.main.async {
+            if let observer, observedPID != pid {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+                AXObserverRemoveNotification(observer, AXUIElementCreateApplication(observedPID), kAXFocusedUIElementChangedNotification as CFString)
+            }
+            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
+            observer = created
+            observedPID = pid
+            TerminalLog.line("observer pid=\(pid) installed=1")
+        }
     }
 
     /// Ask Chromium to build the web accessibility tree. AXDOMClassList is not
@@ -433,7 +469,7 @@ enum FocusedElementReader {
 enum TerminalLog {
     /// Bumped when the logging path changes, so Console and `strings` can
     /// prove which binary is running.
-    static let probe = "4"
+    static let probe = "5"
     private static let logger = Logger(subsystem: "com.ias.inputmethod.seto", category: "terminal")
     private static let oslog = OSLog(subsystem: "com.ias.inputmethod.seto", category: "terminal")
 

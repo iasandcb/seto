@@ -51,6 +51,17 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     private var embeddedProbeGeneration = 0
     /// The delayed probe must not be replaced by the key that is still inside handle().
     private var embeddedProbeInFlight = false
+    /// A focus notification arrived while a probe was running, or the cached
+    /// field decision no longer matches the screen.
+    private var embeddedProbeStale = true
+    private var embeddedProbeQueued = false
+    private var embeddedProbeTrigger = "activate"
+    /// Mode and automatic conversion in the editor, saved on the way into the
+    /// integrated terminal and restored on the way back.
+    private var editorStateBeforeTerminal: (mode: Language, autoSwitch: Bool)?
+    private var embeddedWatchBundle: String?
+    /// Ignores the focus notification our own accessibility read can produce.
+    private var embeddedProbeStartedAt = Date.distantPast
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
@@ -74,11 +85,15 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
                 recheckEmbeddedTerminal: TerminalField.isEmbeddedHost(bundleIdentifier)
             )
             if TerminalField.isEmbeddedHost(bundleIdentifier) {
-                requestEmbeddedTerminalFocus(bundleIdentifier)
+                ensureEmbeddedWatch(bundleIdentifier)
+                embeddedProbeStale = true
+                requestEmbeddedTerminalFocus(bundleIdentifier, trigger: "activate")
             }
         } else if TerminalField.isEmbeddedHost(bundleIdentifier) {
             // Same controller, new field inside VS Code. Bundle id did not change.
-            requestEmbeddedTerminalFocus(bundleIdentifier)
+            ensureEmbeddedWatch(bundleIdentifier)
+            embeddedProbeStale = true
+            requestEmbeddedTerminalFocus(bundleIdentifier, trigger: "activate")
         } else if TerminalField.isNativeTerminal(bundleIdentifier), !contextIsTerminal {
             beginInputContext(bundleIdentifier: bundleIdentifier)
         }
@@ -168,7 +183,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             return false
         }
         let plainKey = flags.intersection([.command, .control, .option]).isEmpty
-        refreshEmbeddedTerminal(client: client, fieldChanged: fieldChanged, plainKey: plainKey, clientChanged: clientChanged)
+        refreshEmbeddedTerminal(client: client, fieldChanged: fieldChanged, clientChanged: clientChanged)
         if let browser = pendingAddressBarCheck, plainKey {
             pendingAddressBarCheck = nil
             if FocusedElementReader.addressBarFocused(bundleIdentifier: browser) {
@@ -317,38 +332,70 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     /// moving from the editor to the terminal does not activate a new IMK
     /// context. Read accessibility when that client changes, when focus moves,
     /// or while the web tree has not answered yet.
-    private func refreshEmbeddedTerminal(client: IMKTextInput, fieldChanged: Bool, plainKey: Bool, clientChanged: Bool) {
+    private func refreshEmbeddedTerminal(client: IMKTextInput, fieldChanged: Bool, clientChanged: Bool) {
         let bundleIdentifier = resolvedBundle(client)
         guard TerminalField.isEmbeddedHost(bundleIdentifier) else { return }
-        let focusMoved = FocusedElementReader.hasPendingFocusChange()
-        let pending = pendingEmbeddedTerminalCheck != nil
-        // A shortcut must not spend a cold-tree retry. A real focus or client
-        // change still updates the mode before the shortcut reaches the app.
-        guard fieldChanged || focusMoved || clientChanged || (pending && plainKey) else { return }
-        _ = FocusedElementReader.consumeFocusDirty()
-        requestEmbeddedTerminalFocus(bundleIdentifier)
+        ensureEmbeddedWatch(bundleIdentifier)
+        if FocusedElementReader.consumeFocusDirty() || fieldChanged || clientChanged {
+            embeddedProbeStale = true
+        }
+        // A click inside Electron often produces no IMK callback. The observer
+        // probes immediately. Each key re-probes when that answer is stale,
+        // which includes the first key after a click the observer missed.
+        guard embeddedProbeStale || fieldChanged || clientChanged else { return }
+        requestEmbeddedTerminalFocus(bundleIdentifier, trigger: "key")
     }
 
     /// Runs after the input call has returned, so VS Code can answer accessibility.
-    private func requestEmbeddedTerminalFocus(_ bundleIdentifier: String?) {
-        if embeddedProbeInFlight { return }
+    private func requestEmbeddedTerminalFocus(_ bundleIdentifier: String?, trigger: String) {
+        embeddedProbeTrigger = trigger
+        if embeddedProbeInFlight {
+            embeddedProbeQueued = true
+            return
+        }
+        if trigger == "observer", Date().timeIntervalSince(embeddedProbeStartedAt) < 0.4 {
+            return
+        }
+        embeddedProbeStartedAt = Date()
         embeddedProbeInFlight = true
+        embeddedProbeStale = false
         embeddedProbeGeneration += 1
         let generation = embeddedProbeGeneration
+        let triggerForThisProbe = trigger
         FocusedElementReader.scheduleEmbeddedTerminalFocus(bundleIdentifier: bundleIdentifier) { [weak self] focus in
-            guard let self else { return }
+            guard let self, generation == self.embeddedProbeGeneration else { return }
             self.embeddedProbeInFlight = false
-            guard generation == self.embeddedProbeGeneration else { return }
-            self.applyEmbeddedFocus(bundleIdentifier, focus)
+            _ = FocusedElementReader.consumeFocusDirty()
+            self.applyEmbeddedFocus(bundleIdentifier, focus, trigger: triggerForThisProbe)
+            // The next key confirms the field. A notification that arrived while
+            // this probe was running already queued another read.
+            self.embeddedProbeStale = true
+            if self.embeddedProbeQueued {
+                self.embeddedProbeQueued = false
+                self.requestEmbeddedTerminalFocus(bundleIdentifier, trigger: self.embeddedProbeTrigger)
+            }
+        }
+    }
+
+    private func ensureEmbeddedWatch(_ bundleIdentifier: String?) {
+        guard let bundleIdentifier, TerminalField.isEmbeddedHost(bundleIdentifier) else { return }
+        if embeddedWatchBundle == bundleIdentifier { return }
+        embeddedWatchBundle = bundleIdentifier
+        FocusedElementReader.watchEmbeddedHost(bundleIdentifier: bundleIdentifier) { [weak self] in
+            guard let self, self.active else { return }
+            self.embeddedProbeStale = true
+            self.requestEmbeddedTerminalFocus(bundleIdentifier, trigger: "observer")
         }
     }
 
     /// Terminal policy matches Terminal.app: English and automatic conversion off.
-    /// An inconclusive read keeps the current session and tries again.
-    private func applyEmbeddedFocus(_ bundleIdentifier: String?, _ focus: TerminalFocus) {
+    /// Leaving the integrated terminal restores the editor's previous mode and
+    /// automatic conversion. An inconclusive read keeps the current session.
+    func applyEmbeddedFocus(_ bundleIdentifier: String?, _ focus: TerminalFocus, trigger: String) {
         switch focus {
         case .unknown:
             embeddedReadAttempts += 1
+            embeddedProbeStale = true
             if embeddedReadAttempts < 8 {
                 pendingEmbeddedTerminalCheck = bundleIdentifier
             } else {
@@ -359,13 +406,43 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             embeddedReadAttempts = 0
             pendingEmbeddedTerminalCheck = nil
             let wantsTerminal = focus == .terminal
+            let from = contextIsTerminal ? "terminal" : "editor"
+            let to = wantsTerminal ? "terminal" : "editor"
             guard wantsTerminal != contextIsTerminal else { return }
-            if wantsTerminal, let client = client(), !session.preedit.isEmpty {
+            if let client = client(), !session.preedit.isEmpty {
                 apply(session.commitDisplayed(), client: client)
             }
-            beginInputContext(bundleIdentifier: bundleIdentifier, embeddedTerminal: wantsTerminal)
+            if wantsTerminal {
+                editorStateBeforeTerminal = (mode: session.mode, autoSwitch: session.autoSwitch)
+                beginInputContext(bundleIdentifier: bundleIdentifier, embeddedTerminal: true)
+                TerminalLog.line("transition from=\(from) to=\(to) trigger=\(trigger) mode=\(session.mode == .english ? "english" : "korean") autoSwitch=\(session.autoSwitch ? 1 : 0)")
+            } else {
+                let restored = editorStateBeforeTerminal ?? (mode: Language.korean, autoSwitch: Preferences.autoSwitch)
+                editorStateBeforeTerminal = nil
+                restoreEmbeddedEditor(restored, bundleIdentifier: bundleIdentifier)
+                TerminalLog.line("transition from=\(from) to=\(to) trigger=\(trigger) mode=\(restored.mode == .english ? "english" : "korean") autoSwitch=\(restored.autoSwitch ? 1 : 0)")
+            }
             updateModeStatus()
         }
+    }
+
+    /// Puts back the editor state captured before the integrated terminal.
+    /// Terminal.app does not use this path.
+    private func restoreEmbeddedEditor(_ state: (mode: Language, autoSwitch: Bool), bundleIdentifier: String?) {
+        contextIsTerminal = false
+        contextAutoSwitchOverride = state.autoSwitch == Preferences.autoSwitch ? nil : state.autoSwitch
+        contextCorrectsTyposOverride = nil
+        pendingAddressBarCheck = nil
+        pendingEmbeddedTerminalCheck = nil
+        session = Self.makeSession(mode: state.mode)
+        session.autoSwitch = state.autoSwitch
+        session.correctsTypos = Preferences.correctsTypos
+        TerminalLog.line(
+            "context bundle=\(bundleIdentifier ?? "nil") terminal=0 restored=1 mode=\(state.mode == .english ? "english" : "korean") autoSwitch=\(state.autoSwitch ? 1 : 0)"
+        )
+        sawCapsLockDown = false
+        unmarkedSelection = nil
+        unmarkedSelectionAdvance = 0
     }
 
     /// IMK's bundle id is the app, not the field. The client token changes when
@@ -404,6 +481,10 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         embeddedReadAttempts = 0
         embeddedProbeGeneration += 1
         embeddedProbeInFlight = false
+        embeddedProbeQueued = false
+        embeddedProbeStale = true
+        editorStateBeforeTerminal = nil
+        embeddedWatchBundle = nil
         loggedHandleForActivation = false
         FocusedElementReader.cancelEmbeddedProbes()
         TerminalLog.line("deactivate trust=\(AXIsProcessTrusted() ? 1 : 0)")

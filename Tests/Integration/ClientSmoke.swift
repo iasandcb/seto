@@ -604,6 +604,44 @@ private func backspace(controller: SebeolInputController, client: SmokeClient) {
             Preferences.terminalUsesEnglishDefaults = saved
             Preferences.autoSwitch = savedAutoSwitch
         }
+        // Leaving the integrated terminal restores the editor state saved on
+        // the way in, not a fresh Korean session that ignores that state.
+        do {
+            let saved = Preferences.terminalUsesEnglishDefaults
+            let savedAutoSwitch = Preferences.autoSwitch
+            Preferences.terminalUsesEnglishDefaults = true
+            Preferences.autoSwitch = true
+            let controller = SebeolInputController()
+            controller.beginInputContext(bundleIdentifier: "com.microsoft.VSCode")
+            let editor = SmokeClient()
+            for raw in "namu" { precondition(press(raw, controller: controller, client: editor)) }
+            controller.commitComposition(editor)
+            cases += 1
+            if editor.text != "ㅅㅇㅎㄷ" {
+                print("FAIL editor before terminal: \(editor.text)")
+                failures += 1
+            }
+            controller.applyEmbeddedFocus("com.microsoft.VSCode", .terminal, trigger: "test")
+            let terminal = SmokeClient()
+            for raw in "namu" { precondition(press(raw, controller: controller, client: terminal)) }
+            controller.commitComposition(terminal)
+            cases += 1
+            if terminal.text != "namu" {
+                print("FAIL terminal after editor: \(terminal.text)")
+                failures += 1
+            }
+            controller.applyEmbeddedFocus("com.microsoft.VSCode", .plain, trigger: "test")
+            let restored = SmokeClient()
+            for raw in "namu" { precondition(press(raw, controller: controller, client: restored)) }
+            controller.commitComposition(restored)
+            cases += 1
+            if restored.text != "ㅅㅇㅎㄷ" || !Preferences.autoSwitch {
+                print("FAIL editor restored from terminal: \(restored.text) auto=\(Preferences.autoSwitch)")
+                failures += 1
+            }
+            Preferences.terminalUsesEnglishDefaults = saved
+            Preferences.autoSwitch = savedAutoSwitch
+        }
         // A browser address bar starts in English with automatic conversion
         // and typo correction off; the next context restores Korean and the
         // preferences.
