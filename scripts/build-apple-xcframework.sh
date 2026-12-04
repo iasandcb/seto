@@ -56,23 +56,25 @@ mkdir -p "$headers"
 cp "$stage/swift/seto_ffiFFI.h" "$headers/"
 cp "$stage/swift/seto_ffiFFI.modulemap" "$headers/module.modulemap"
 
+# SwiftPM rejects a static library whose filename does not start with lib.
+mkdir -p "$stage/macos" "$stage/ios" "$stage/sim"
 lipo -create \
     target/aarch64-apple-darwin/release/libseto_ffi.a \
     target/x86_64-apple-darwin/release/libseto_ffi.a \
-    -output "$stage/macos.a"
+    -output "$stage/macos/libseto_ffi.a"
 lipo -create \
     target/aarch64-apple-ios-sim/release/libseto_ffi.a \
     target/x86_64-apple-ios/release/libseto_ffi.a \
-    -output "$stage/sim.a"
-cp target/aarch64-apple-ios/release/libseto_ffi.a "$stage/ios.a"
+    -output "$stage/sim/libseto_ffi.a"
+cp target/aarch64-apple-ios/release/libseto_ffi.a "$stage/ios/libseto_ffi.a"
 
 out="$repo/Apple"
 rm -rf "$out/SetoFFI.xcframework" "$out/Generated"
 mkdir -p "$out/Generated"
 cp "$stage/swift/seto_ffi.swift" "$out/Generated/seto_ffi.swift"
 xcodebuild -create-xcframework \
-    -library "$stage/macos.a" -headers "$headers" \
-    -library "$stage/ios.a" -headers "$headers" \
-    -library "$stage/sim.a" -headers "$headers" \
+    -library "$stage/macos/libseto_ffi.a" -headers "$headers" \
+    -library "$stage/ios/libseto_ffi.a" -headers "$headers" \
+    -library "$stage/sim/libseto_ffi.a" -headers "$headers" \
     -output "$out/SetoFFI.xcframework"
 echo "Apple/SetoFFI.xcframework"
