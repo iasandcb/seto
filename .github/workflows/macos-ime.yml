@@ -1,0 +1,21 @@
+name: macOS input method
+
+# AppKit and Swift 6 strict concurrency only compile on macOS. The existing
+# Linux/Windows jobs cannot see SetoIME. The XCFramework is not in git, so
+# this job builds it first, then compiles the input method the same way Xcode does.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  compile:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Apple XCFramework
+        run: ./scripts/build-apple-xcframework.sh
+
+      - name: Compile input method
+        run: swift build --product Sebeol390
