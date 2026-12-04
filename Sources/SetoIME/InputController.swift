@@ -248,7 +248,9 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         // before they can be recognized as Hangul (lfw → 잘).
         guard clientUpdateDepth == 0 else { return }
         guard let client = sender as? IMKTextInput else { return }
-        reconcileComposition(client: client)
+        // The Bool only tells handle() that focus may have moved. Committing
+        // does not reclassify the field.
+        _ = reconcileComposition(client: client)
         apply(session.commitDisplayed(), client: client)
     }
 
@@ -257,7 +259,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     /// that is actually marked.
     override func originalString(_ sender: Any!) -> NSAttributedString! {
         if let client = sender as? IMKTextInput {
-            reconcileComposition(client: client)
+            _ = reconcileComposition(client: client)
         }
         return NSAttributedString(string: session.preedit)
     }
@@ -265,7 +267,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     override func cancelComposition() {
         guard clientUpdateDepth == 0 else { return }
         guard let client = client() else { return }
-        reconcileComposition(client: client)
+        _ = reconcileComposition(client: client)
         apply(session.commitDisplayed(), client: client)
     }
 
