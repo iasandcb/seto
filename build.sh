@@ -74,7 +74,14 @@ cp Resources/english-words.txt Resources/english-extra.txt Resources/korean-word
 printf 'APPL????' > "${STAGE}/Contents/PkgInfo"
 chmod +x "${STAGE}/Contents/MacOS/Sebeol390"
 
-SIGN_ARGS=(--force --sign "${SIGNING_IDENTITY:--}" --identifier "${BUNDLE_ID}")
+# Ad-hoc "-" changes the cdhash every rebuild, so Accessibility trust is dropped.
+# A stable certificate keeps the designated requirement for this bundle id.
+if [[ -z "${SIGNING_IDENTITY:-}" ]]; then
+    SIGNING_IDENTITY="$(./scripts/ensure-seto-signing-identity.sh)"
+fi
+: "${SIGNING_IDENTITY:?코드 서명 ID를 정하지 못했습니다}"
+echo "코드 서명: ${SIGNING_IDENTITY}"
+SIGN_ARGS=(--force --sign "${SIGNING_IDENTITY}" --identifier "${BUNDLE_ID}")
 if [[ -n "${ICLOUD_ENTITLEMENTS:-}" ]]; then
     : "${SIGNING_IDENTITY:?CloudKit requires a signing identity}"
     : "${ICLOUD_PROFILE:?CloudKit requires a provisioning profile}"

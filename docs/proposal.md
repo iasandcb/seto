@@ -104,9 +104,9 @@ IMK 모의 클라이언트 사례는 편집기 동작 계약별로 이름을 붙
 
 ## 5. 입력 컨텍스트 정책
 
-macOS 컨트롤러는 일반 입력, Terminal, Safari·Chrome 주소창에 서로 다른 초기 언어, 자동 전환, 오타 교정 정책을 적용합니다. Terminal 정책은 설정(기본 켜짐, Control+Shift+T)으로 끌 수 있습니다. 주소창 탐지는 접근성 상태와 포커스 이동 시점에 영향을 받으므로, 활성화 때 주소창이 아니었던 브라우저 컨텍스트는 첫 키 입력 때 한 번 더 확인합니다.
+macOS 컨트롤러는 일반 입력, Terminal.app, VS Code 계열 통합 터미널, Safari·Chrome 주소창에 서로 다른 초기 언어, 자동 전환, 오타 교정 정책을 적용합니다. 터미널 정책은 설정(기본 켜짐, Control+Shift+T)으로 끌 수 있습니다. VS Code·Insiders·VSCodium·Cursor는 편집기와 터미널이 한 번들이므로, 포커스된 xterm.js 요소일 때만 터미널 정책을 씁니다. 주소창과 통합 터미널 탐지는 접근성 상태와 포커스 이동 시점에 영향을 받으므로, 활성화 때 확인되지 않은 컨텍스트는 첫 키 입력 때 한 번 더 확인합니다.
 
-**현재 상태**: `AddressBarTests.swift`가 Safari 식별자, Chrome 주소창, 웹 페이지 입력란, 다른 앱과 보안 입력란을 판별 단위로 검증합니다. IMK 모의 클라이언트는 Terminal과 다른 앱을 오가며 시작 언어가 바뀌는지, 주소창과 일반 브라우저 입력을 오가며 시작 언어가 바뀌고 저장된 설정이 그대로인지 확인합니다.
+**현재 상태**: `AddressBarTests.swift`가 Safari 식별자, Chrome 주소창, 웹 페이지 입력란, 다른 앱과 보안 입력란을 판별 단위로 검증합니다. `TerminalFieldTests.swift`는 Terminal.app, VS Code 계열 번들, xterm class, Monaco 편집기, 접근성 이름 폴백을 판별합니다. IMK 모의 클라이언트는 Terminal과 다른 앱, 그리고 VS Code 계열의 편집기와 xterm 필드를 오가며 시작 언어가 바뀌는지 확인하고, 주소창과 일반 브라우저 입력에서 저장된 설정이 그대로인지 확인합니다.
 
 **남은 작업**:
 

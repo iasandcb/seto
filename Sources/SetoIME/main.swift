@@ -6,6 +6,8 @@ import SetoCore
 private let bundleIdentifier = "com.ias.inputmethod.seto"
 private let connectionName = bundleIdentifier + "_Connection"
 
+TerminalLog.line("launch pid=\(ProcessInfo.processInfo.processIdentifier) bundle=\(bundleIdentifier) trust=\(AXIsProcessTrusted() ? 1 : 0) args=\(CommandLine.arguments.joined(separator: " "))")
+
 if CommandLine.arguments.contains("--register") {
     let status = TISRegisterInputSource(Bundle.main.bundleURL as CFURL)
     fputs("TISRegisterInputSource status \(status)\n", stderr)
