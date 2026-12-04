@@ -13,8 +13,12 @@ esac
 if ! command -v rustup >/dev/null 2>&1; then
     curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
 fi
-# shellcheck disable=SC1090
-. "${CARGO_HOME:-$HOME/.cargo}/env"
+# Homebrew and GitHub runners put rustup on PATH without this file.
+cargo_env="${CARGO_HOME:-$HOME/.cargo}/env"
+if [[ -f "$cargo_env" ]]; then
+    # shellcheck disable=SC1090
+    . "$cargo_env"
+fi
 rustup toolchain install stable --profile minimal
 rustup target add --toolchain stable \
     aarch64-apple-darwin x86_64-apple-darwin \
