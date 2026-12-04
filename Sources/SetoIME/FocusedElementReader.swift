@@ -26,6 +26,8 @@ enum FocusedElementReader {
     /// Chromium hides the web tree until an assistive client sets
     /// AXManualAccessibility and, on Electron, AXEnhancedUserInterface.
     static func embeddedTerminalFocus(bundleIdentifier: String?) -> TerminalFocus {
+        // Before any bundle or permission gate, so a missed host still leaves a trace.
+        TerminalLog.line("detect-enter bundle=\(bundleIdentifier ?? "nil") trust=\(AXIsProcessTrusted() ? 1 : 0)")
         guard let root = TerminalField.embeddedHostRoot(bundleIdentifier) else {
             TerminalLog.line("skip bundle=\(bundleIdentifier ?? "nil") host=0 trust=\(AXIsProcessTrusted() ? 1 : 0)")
             return .plain
@@ -286,11 +288,20 @@ enum FocusedElementReader {
 }
 
 enum TerminalLog {
+    /// Bumped when the logging path changes, so Console and `strings` can
+    /// prove which binary is running.
+    static let probe = "3"
     private static let logger = Logger(subsystem: "com.ias.inputmethod.seto", category: "terminal")
+    private static let oslog = OSLog(subsystem: "com.ias.inputmethod.seto", category: "terminal")
 
     static func line(_ message: String) {
-        NSLog("Seto.terminal %@", message)
-        logger.info("\(message, privacy: .public)")
+        let text = "probe=\(probe) \(message)"
+        // .default (Logger.notice / os_log type .default) is stored and is what
+        // `log stream` shows without --info. Logger.info is memory-only and
+        // `log show` never returns it.
+        logger.notice("Seto.terminal \(text, privacy: .public)")
+        os_log("Seto.terminal %{public}@", log: oslog, type: .default, text as NSString)
+        NSLog("Seto.terminal %@", text)
     }
 
     static func clip(_ value: String?, limit: Int = 160) -> String {

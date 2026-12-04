@@ -45,15 +45,20 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     /// as the editor, so the next keys try again until the web tree answers.
     private var embeddedReadAttempts = 0
     private var anchoredClientToken: String?
+    /// One handle() trace per activation, even when the client token is stable.
+    private var loggedHandleForActivation = false
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
+        loggedHandleForActivation = false
         // Browser address bars always start in English. Terminal.app does too
         // when that preference is on. VS Code's editor and integrated terminal
         // share a bundle, so only a focused xterm field uses terminal defaults.
         // A fresh session also drops the previous field's English context and
         // undo history.
         let bundleIdentifier = resolvedBundle(sender as? IMKTextInput)
+        let clientID = (sender as? IMKTextInput)?.uniqueClientIdentifierString() ?? "-"
+        TerminalLog.line("activate active=\(active ? 1 : 0) bundle=\(bundleIdentifier ?? "nil") client=\(clientID) trust=\(AXIsProcessTrusted() ? 1 : 0)")
         if !active {
             let embedded = FocusedElementReader.embeddedTerminalFocus(bundleIdentifier: bundleIdentifier)
             beginInputContext(
@@ -137,6 +142,12 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         }
         guard event.type == .keyDown else { return false }
 
+        let clientChanged = clientTokenChanged(client)
+        if clientChanged || !loggedHandleForActivation {
+            loggedHandleForActivation = true
+            TerminalLog.line("handle bundle=\(resolvedBundle(client) ?? "nil") client=\(client.uniqueClientIdentifierString() ?? "-") changed=\(clientChanged ? 1 : 0) trust=\(AXIsProcessTrusted() ? 1 : 0)")
+        }
+
         let secure = IsSecureEventInputEnabled()
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         SharedTypingStatistics.store.record(
@@ -150,7 +161,6 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             return false
         }
         let plainKey = flags.intersection([.command, .control, .option]).isEmpty
-        let clientChanged = clientTokenChanged(client)
         refreshEmbeddedTerminal(client: client, fieldChanged: fieldChanged, plainKey: plainKey, clientChanged: clientChanged)
         if let browser = pendingAddressBarCheck, plainKey {
             pendingAddressBarCheck = nil
@@ -366,6 +376,8 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         active = false
         anchoredClientToken = nil
         embeddedReadAttempts = 0
+        loggedHandleForActivation = false
+        TerminalLog.line("deactivate trust=\(AXIsProcessTrusted() ? 1 : 0)")
         let owner = ObjectIdentifier(self)
         MainActor.assumeIsolated {
             ModeStatusItem.shared.hide(owner: owner)
