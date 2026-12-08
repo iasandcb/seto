@@ -804,6 +804,137 @@ fn stranded_choseong_joins_the_english_letter_before_a_particle() {
     }
 }
 
+/// `u i` is ㄷㅁ on 세벌식. Both keys are initials, so the pair is not a
+/// syllable. A bare choseong outscores its letter — the same scoring that
+/// left ㄹs는 before `ys는` — and the jamo run then keeps ㄷㅁ. Shift+U is a
+/// digit, so the abbreviation UI can only be typed in lowercase, and
+/// `is_abbreviation` never sees it. Read those initials as `ui`. An ordinary
+/// prefix (`ou` inside `out`, `ki` inside `kin`) stays jamo until the word
+/// is known. A doubled consonant (ㄸ), a chat mark (ㄱㅅ, ㅎㅎ), a repeated
+/// jamo (ㅊㅊ), and a real syllable (다) stay Korean.
+#[test]
+fn two_initials_that_spell_an_abbreviation_switch_to_english() {
+    let lexicons = [
+        Arc::new(Lexicon::load(&common::resources()).unwrap()),
+        Arc::new(
+            Lexicon::load_for_keyboard_files(
+                &common::keyboard_resources().join("keyboard-english.txt"),
+                &common::keyboard_resources().join("keyboard-korean-valid.txt"),
+                &common::resources().join("korean-words.txt"),
+            )
+            .unwrap(),
+        ),
+    ];
+    for lexicon in &lexicons {
+        assert!(lexicon.is_abbreviation("UI"));
+        assert!(!lexicon.is_abbreviation("ui"));
+        assert!(!lexicon.is_english_word("ui"));
+        for layout in [KeyboardLayout::Sebeol390, KeyboardLayout::SebeolFinal] {
+            let steps = step_documents(lexicon, layout, "ui");
+            assert_eq!(steps, ["ㄷ", "ui"], "{layout:?}");
+            let mut session =
+                Session::with_options(Arc::clone(lexicon), SessionOptions { layout, ..SessionOptions::default() });
+            session.input_char('u');
+            let switched = session.input_char('i');
+            assert!(switched.did_auto_convert, "{layout:?}");
+            assert_eq!(session.document(), "ui", "{layout:?}");
+            // A prefix does not confirm the mode. The next word still starts
+            // in Korean; only the open token is Latin.
+            assert_eq!(session.mode(), Language::Korean, "{layout:?}");
+            session.input_char(' ');
+            assert_eq!(session.document(), "ui ", "{layout:?}");
+            assert_eq!(session.mode(), Language::Korean, "{layout:?}");
+
+            // The same keys continue a longer dictionary word without showing ㄷㅁ.
+            assert_eq!(step_documents(lexicon, layout, "uigur"), ["ㄷ", "ui", "uig", "uigu", "uigur"], "{layout:?}");
+            let (committed, mode_after) = type_on(lexicon, layout, Language::Korean, "uigur ");
+            assert_eq!(committed, "uigur ", "{layout:?}");
+            assert_eq!(mode_after, Language::English, "{layout:?}");
+
+            // Shift+Space after the conversion restores the jamo and holds it.
+            let mut undo =
+                Session::with_options(Arc::clone(lexicon), SessionOptions { layout, ..SessionOptions::default() });
+            undo.input_char('u');
+            undo.input_char('i');
+            undo.toggle();
+            assert_eq!(undo.document(), "ㄷㅁ", "{layout:?}");
+            undo.input_char('f');
+            assert_eq!(undo.document(), "ㄷ마", "{layout:?}");
+
+            for (keys, expected) in [
+                ("uu", "ㄸ"),
+                ("kk", "ㄲ"),
+                ("ll", "ㅉ"),
+                ("nn", "ㅆ"),
+                ("kn", "ㄱㅅ"),
+                ("mm", "ㅎㅎ"),
+                ("jj", "ㅇㅇ"),
+                ("hh", "ㄴㄴ"),
+                ("00", "ㅋㅋ"),
+                ("j0", "ㅇㅋ"),
+                ("oo", "ㅊㅊ"),
+                ("ii", "ㅁㅁ"),
+                ("jm", "ㅇㅎ"),
+                ("uf", "다"),
+                ("ufjgz ", "다음 "),
+                ("mfskbx ", "한국 "),
+                ("uif", "ㄷ마"),
+                ("uihgs ", "ui는 "),
+                ("yshgs ", "ys는 "),
+                ("uk", "uk"),
+                ("ou", "ㅊㄷ"),
+                ("out", "out"),
+                ("ki", "ㄱㅁ"),
+                ("kin", "kin"),
+                ("ml", "ㅎㅈ"),
+            ] {
+                let (document, _) = type_on(lexicon, layout, Language::Korean, keys);
+                assert_eq!(document, expected, "{layout:?} {keys}");
+            }
+
+            let (english, mode_after) = type_on(lexicon, layout, Language::English, "ui");
+            assert_eq!(english, "ui", "{layout:?}");
+            assert_eq!(mode_after, Language::English, "{layout:?}");
+        }
+
+        // Two-set `u` and `i` are vowels. A lone vowel is not a choseong, so
+        // the buffer is already Latin and the existing prefix rule reads `ui`.
+        // A real syllable on the same layout stays Hangul.
+        let (dubeol, _) = type_on(lexicon, KeyboardLayout::Dubeol, Language::Korean, "ui");
+        assert_eq!(dubeol, "ui");
+        let (syllable, mode_after) = type_on(lexicon, KeyboardLayout::Dubeol, Language::Korean, "rk ");
+        assert_eq!(syllable, "가 ");
+        assert_eq!(mode_after, Language::Korean);
+    }
+
+    let mut manual = Session::with_options(
+        Arc::clone(&lexicons[0]),
+        SessionOptions { auto_switch: false, ..SessionOptions::default() },
+    );
+    manual.input_char('u');
+    manual.input_char('i');
+    assert_eq!(manual.document(), "ㄷㅁ");
+
+    // A prefix alone is not enough: uigur makes ui a prefix, and ㄷㅁ stays.
+    // The abbreviation UI is what reads the two initials as Latin. know and
+    // mummy must not turn the chat marks ㄱㅅ and ㅎㅎ into Latin.
+    let prefix_only = Arc::new(Lexicon::new(&["uigur", "out", "know", "mummy"], &["다음"]));
+    let (prefix, mode_after) = type_on(&prefix_only, KeyboardLayout::Sebeol390, Language::Korean, "ui");
+    assert_eq!(prefix, "ㄷㅁ");
+    assert_eq!(mode_after, Language::Korean);
+    let abbreviated = Arc::new(seto_core::Lexicon::from_words(seto_core::LexiconWords {
+        abbreviations: &["UI"],
+        korean: &["다음"],
+        ..Default::default()
+    }));
+    let (known, _) = type_on(&abbreviated, KeyboardLayout::Sebeol390, Language::Korean, "ui");
+    assert_eq!(known, "ui");
+    for (keys, expected) in [("kn", "ㄱㅅ"), ("mm", "ㅎㅎ"), ("ou", "ㅊㄷ"), ("ufjgz ", "다음 ")] {
+        let (document, _) = type_on(&prefix_only, KeyboardLayout::Sebeol390, Language::Korean, keys);
+        assert_eq!(document, expected, "{keys}");
+    }
+}
+
 fn step_documents(lexicon: &Arc<Lexicon>, layout: KeyboardLayout, keys: &str) -> Vec<String> {
     let mut session =
         Session::with_options(Arc::clone(lexicon), SessionOptions { layout, ..SessionOptions::default() });
