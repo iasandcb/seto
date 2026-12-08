@@ -229,6 +229,20 @@ fn all_same_from(text: &str, allowed: &str) -> bool {
     text.chars().all(|character| character == first) && allowed.contains(first)
 }
 
+/// Same jamo repeated, including ones that are not chat marks (ㅊㅊ, ㅁㅁ).
+fn is_repeated_jamo(text: &str) -> bool {
+    let mut characters = text.chars();
+    let Some(first) = characters.next() else { return false };
+    let mut another = false;
+    for character in characters {
+        if character != first {
+            return false;
+        }
+        another = true;
+    }
+    another
+}
+
 /// Bare jamo typed as a chat mark: ㅎㅎ, ㅋㅋ, ㅠㅠ, ㅜㅜ, ㄱㄱ, ㅇㅇ, ㄴㄴ,
 /// ㅡㅡ, and the short reactions (ㄱㅅ, ㅇㅋ, ㅇㅋㅋ). One doubled choseong
 /// (ㄲ) is a single jamo and is not a mark.
@@ -1005,6 +1019,15 @@ impl Session {
         // ㄹㄴㅈ has no vowel, so it is not a Korean word. If those keys spell
         // a dictionary English word (`wsl`, `jsx`, `ssl`), both modes read Latin.
         if self.bare_jamo_spells_english_word() {
+            return self.install_reading(english, previous);
+        }
+
+        // `ui` is ㄷㅁ. Shift+U is 7 on 390, so the abbreviation UI is typed in
+        // lowercase. Both keys are initials and cannot be a syllable. A bare
+        // choseong outscores its letter, as y did in ㄹs는, and the jamo run
+        // then keeps ㄷㅁ. An ordinary prefix (`ou` inside `out`) stays jamo
+        // until the word is known. The abbreviation does not.
+        if self.prefers_initial_abbreviation() {
             return self.install_reading(english, previous);
         }
 
@@ -2119,6 +2142,33 @@ impl Session {
             return false;
         }
         true
+    }
+
+    /// Lowercase abbreviation typed as two or more initials. `ui` is ㄷㅁ and
+    /// `uk` is ㄷㄱ. Shift turns those keys into digits, so UI and UK cannot
+    /// be typed in the uppercase form `is_abbreviation` requires. A bare
+    /// choseong outscores the letter, and the jamo run would keep ㄷㅁ. A
+    /// prefix that is not an abbreviation (`ou`, `ki`) is not this: it stays
+    /// jamo until the whole word is known. Chat marks and repeated jamo stay.
+    fn prefers_initial_abbreviation(&self) -> bool {
+        if self.word_mode != Language::Korean || self.keys.iter().any(KeyAtom::is_dubeol) {
+            return false;
+        }
+        let composition = compose(&self.keys);
+        if composition.pieces.len() < 2
+            || !composition.pieces.iter().all(|piece| *piece == CompositionPiece::BareChoseong)
+        {
+            return false;
+        }
+        if is_chat_mark_text(&composition.text) || is_repeated_jamo(&composition.text) {
+            return false;
+        }
+        let spelling = self.english_text(0, self.keys.len());
+        let lower = spelling.to_lowercase();
+        has_vowel(&lower)
+            && lower.chars().all(|character| character.is_ascii_alphabetic())
+            && spelling.chars().all(|character| character.is_lowercase())
+            && self.lexicon.is_abbreviation(&lower.to_uppercase())
     }
 
     fn is_english_mode_chat_reaction(&self) -> bool {
