@@ -2006,9 +2006,20 @@ impl Session {
         if korean_word && starts_with_counter(&tail.text) && tail_clean {
             return true;
         }
-        if spelling.chars().all(char::is_alphabetic)
-            && (self.lexicon.is_english_word(&spelling) || self.lexicon.is_english_prefix(&spelling))
-        {
+        // A finished English word still owns the keys (Ind, Open, Our). A
+        // prefix does not, once the tail is a counter. Ukr is only the start
+        // of ukrainian, and on 390 Shift+U is the digit 7, so those keys are
+        // 7개. The word-or-prefix check below used to reject that reading
+        // whenever the word started in English: the counter exception above
+        // runs only for a word that already started in Korean.
+        let letters = spelling.chars().all(char::is_alphabetic);
+        if letters && self.lexicon.is_english_word(&spelling) {
+            return false;
+        }
+        if tail_clean && starts_with_counter(&tail.text) {
+            return true;
+        }
+        if letters && self.lexicon.is_english_prefix(&spelling) {
             return false;
         }
         match tail_shape {

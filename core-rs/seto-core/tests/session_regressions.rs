@@ -935,6 +935,140 @@ fn two_initials_that_spell_an_abbreviation_switch_to_english() {
     }
 }
 
+/// Shift+U is 7 on 390, and `k r` is 개. `ukr` is only a prefix of
+/// ukrainian, so the English-mode word used to stay `Ukr`: the counter
+/// exception ran only after the word had already started in Korean, and the
+/// prefix check then rejected the number. A finished English word (Ind,
+/// Open, Our) still wins. Typing on into ukrainian puts the letters back.
+#[test]
+fn shift_digit_and_counter_switches_from_english_mode() {
+    let lexicons = [
+        Arc::new(Lexicon::load(&common::resources()).unwrap()),
+        Arc::new(
+            Lexicon::load_for_keyboard_files(
+                &common::keyboard_resources().join("keyboard-english.txt"),
+                &common::keyboard_resources().join("keyboard-korean-valid.txt"),
+                &common::resources().join("korean-words.txt"),
+            )
+            .unwrap(),
+        ),
+    ];
+    for lexicon in &lexicons {
+        assert!(lexicon.is_english_prefix("ukr"), "ukr prefixes ukrainian");
+        assert!(!lexicon.is_english_word("ukr"));
+        assert!(lexicon.is_english_word("ukrainian"));
+        assert!(lexicon.is_english_word("ind"));
+        assert!(lexicon.is_english_word("open"));
+        assert!(lexicon.is_english_word("our"));
+        assert!(!lexicon.is_english_word("int"));
+        assert!(lexicon.is_english_prefix("int"));
+
+        for (keys, expected) in [
+            ("Ukr", "7개"),
+            ("Ukr ", "7개 "),
+            ("Ukrhgs ", "7개는 "),
+            ("Mkr", "1개"),
+            ("Mkr ", "1개 "),
+            (">iea", "3명"),
+            (">iea ", "3명 "),
+            ("Uiea ", "7명 "),
+        ] {
+            let (document, _) = type_on(lexicon, KeyboardLayout::Sebeol390, Language::English, keys);
+            assert_eq!(document, expected, "english {keys}");
+            let (korean_mode, _) = type_on(lexicon, KeyboardLayout::Sebeol390, Language::Korean, keys);
+            assert_eq!(korean_mode, expected, "korean {keys}");
+        }
+
+        // 최종 puts 6 on U. The same counter keys still follow the digit.
+        let (final_layout, _) = type_on(lexicon, KeyboardLayout::SebeolFinal, Language::English, "Ukr ");
+        assert_eq!(final_layout, "6개 ");
+        // Two-set Shift+U is a vowel, not a digit, so the prefix stays Latin.
+        let (dubeol, _) = type_on(lexicon, KeyboardLayout::Dubeol, Language::English, "Ukr ");
+        assert_eq!(dubeol, "Ukr ");
+
+        let mut session = Session::with_options(
+            Arc::clone(lexicon),
+            SessionOptions { mode: Language::English, ..SessionOptions::default() },
+        );
+        let mut steps = Vec::new();
+        let mut converted = false;
+        for key in "Ukr".chars() {
+            let update = session.input_char(key);
+            converted |= update.did_auto_convert;
+            steps.push(session.document());
+        }
+        assert_eq!(steps, ["U", "Uk", "7개"]);
+        assert!(converted);
+        assert_eq!(session.mode(), Language::English);
+
+        // The rest of ukrainian is a real word. The counter reading does not stick.
+        let (word, mode_after) = type_on(lexicon, KeyboardLayout::Sebeol390, Language::English, "Ukrainian ");
+        assert_eq!(word, "Ukrainian ");
+        assert_eq!(mode_after, Language::English);
+        // mur is a prefix of murder, the same shape as ukr. The counter 대
+        // shows, then the next letter returns to the prefix, and the finished
+        // word stays English. 8 is not a letter, so 대의 commits 1대의.
+        let steps = step_documents_in(lexicon, KeyboardLayout::Sebeol390, Language::English, "Murj8 ");
+        assert_eq!(steps, ["M", "Mu", "1대", "Murj", "1대의", "1대의 "]);
+        let (murder, mode_after) = type_on(lexicon, KeyboardLayout::Sebeol390, Language::English, "Murder ");
+        assert_eq!(murder, "Murder ");
+        assert_eq!(mode_after, Language::English);
+        let steps = step_documents_in(lexicon, KeyboardLayout::Sebeol390, Language::English, "Ukrainian");
+        assert_eq!(steps[2], "7개");
+        assert_eq!(*steps.last().unwrap(), "Ukrainian");
+
+        for (keys, expected) in [
+            ("Ind ", "Ind "),
+            ("Open ", "Open "),
+            ("Int ", "Int "),
+            ("Our ", "Our "),
+            ("Ok ", "Ok "),
+            ("My ", "My "),
+            ("Kub ", "Kub "),
+            ("Kubernetes ", "Kubernetes "),
+            ("ui ", "ui "),
+            ("uk ", "uk "),
+            ("BB ", "BB "),
+            ("BBB ", "BBB "),
+        ] {
+            let (document, mode_after) = type_on(lexicon, KeyboardLayout::Sebeol390, Language::English, keys);
+            assert_eq!(document, expected, "{keys}");
+            assert_eq!(mode_after, Language::English, "{keys}");
+        }
+
+        // Korean mode still prefers the counter over the English word, and the
+        // recent readings stay put: ys는, lowercase ui/uk, repeated !.
+        for (keys, expected) in [
+            ("Ind ", "8시 "),
+            ("Our ", "9대 "),
+            ("Olfa ", "9장 "),
+            ("Open ", "Open "),
+            ("Int ", "Int "),
+            ("Kub ", "Kub "),
+            ("ui", "ui"),
+            ("uk", "uk"),
+            ("yshgs ", "ys는 "),
+            ("BB", "!!"),
+            ("BBB", "!!!"),
+            ("BB ", "!! "),
+        ] {
+            let (document, _) = type_on(lexicon, KeyboardLayout::Sebeol390, Language::Korean, keys);
+            assert_eq!(document, expected, "korean {keys}");
+        }
+    }
+}
+
+fn step_documents_in(lexicon: &Arc<Lexicon>, layout: KeyboardLayout, mode: Language, keys: &str) -> Vec<String> {
+    let mut session =
+        Session::with_options(Arc::clone(lexicon), SessionOptions { layout, mode, ..SessionOptions::default() });
+    let mut steps = Vec::new();
+    for key in keys.chars() {
+        session.input_char(key);
+        steps.push(session.document());
+    }
+    steps
+}
+
 fn step_documents(lexicon: &Arc<Lexicon>, layout: KeyboardLayout, keys: &str) -> Vec<String> {
     let mut session =
         Session::with_options(Arc::clone(lexicon), SessionOptions { layout, ..SessionOptions::default() });
