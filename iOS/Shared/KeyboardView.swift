@@ -20,6 +20,8 @@ final class KeyboardView: UIView {
     // 28pt phrase bar + five key rows + five gaps + 6pt top/bottom margins.
     static let preferredHeight: CGFloat = 315
     static let landscapeHeight: CGFloat = 240
+    /// Shift glyphs for the on-screen number row. QWERTY, except 9 → · (U+00B7) and 0 → ~.
+    private static let numberShiftSymbols: [Character] = Array("!@#$%^&*·~")
 
     private let settingsDefaults: UserDefaults
     private var settingsTimer: Timer?
@@ -105,7 +107,7 @@ final class KeyboardView: UIView {
         let numbers = UIStackView()
         numbers.spacing = 4
         numbers.distribution = .fillEqually
-        for (digit, symbol) in zip("1234567890", "!@#$%^&*()") {
+        for (digit, symbol) in zip("1234567890", Self.numberShiftSymbols) {
             let button = makeButton("") { [weak self] in
                 guard let self else { return }
                 self.emitLiteral(self.shifted ? symbol : digit)
@@ -672,7 +674,7 @@ final class KeyboardView: UIView {
         }
         guard shifted else { return character }
         let base = Array("1234567890;,./")
-        let upper = Array("!@#$%^&*():<>?")
+        let upper = Self.numberShiftSymbols + Array(":<>?")
         if let index = base.firstIndex(of: character) { return upper[index] }
         return Character(String(character).uppercased())
     }
@@ -688,7 +690,8 @@ final class KeyboardView: UIView {
                 .font: UIFont.systemFont(ofSize: 17, weight: .semibold),
                 .foregroundColor: UIColor.label
             ]
-            let label = NSAttributedString(string: String(digit) + " " + String(symbol), attributes: attributes)
+            let (first, second) = shifted ? (symbol, digit) : (digit, symbol)
+            let label = NSAttributedString(string: String(first) + " " + String(second), attributes: attributes)
             button.setAttributedTitle(label, for: .normal)
             button.accessibilityLabel = "숫자 \(digit), Shift \(symbol), 현재 \(shifted ? symbol : digit)"
         }

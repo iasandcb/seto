@@ -163,8 +163,11 @@ final class HardwareTextEditorTests: XCTestCase {
                         }
                     }
                     let numbers = buttons(in: rows.arrangedSubviews[1])
-                    for (index, pair) in zip("1234567890", "!@#$%^&*()").enumerated() {
-                        XCTAssertEqual(numbers[index].currentAttributedTitle?.string, "\(pair.0) \(pair.1)")
+                    // Layer 0 is unshifted. Layer 1 latches Shift, and layer 2
+                    // opens the symbol plane without releasing it.
+                    for (index, pair) in zip("1234567890", "!@#$%^&*·~").enumerated() {
+                        let title = layer == 0 ? "\(pair.0) \(pair.1)" : "\(pair.1) \(pair.0)"
+                        XCTAssertEqual(numbers[index].currentAttributedTitle?.string, title)
                     }
                     for button in buttons(in: rows.arrangedSubviews[2]) {
                         XCTAssertEqual(button.titleLabel?.numberOfLines, 2)
@@ -850,9 +853,18 @@ final class TouchKeyboardLayoutTests: XCTestCase {
         keyboard.onLiteral = { inserted.append($0) }
         let shift = keys.first { $0.title(for: .normal) == "⇧" }!
         let one = keys.first { $0.accessibilityLabel?.hasPrefix("숫자 1,") == true }!
+        let nine = keys.first { $0.accessibilityLabel?.hasPrefix("숫자 9,") == true }!
+        let zero = keys.first { $0.accessibilityLabel?.hasPrefix("숫자 0,") == true }!
+        XCTAssertEqual(one.currentAttributedTitle?.string, "1 !")
+        XCTAssertEqual(nine.currentAttributedTitle?.string, "9 ·")
+        XCTAssertEqual(zero.currentAttributedTitle?.string, "0 ~")
         shift.sendActions(for: .touchDown)
         shift.sendActions(for: .touchUpInside)
+        XCTAssertEqual(one.currentAttributedTitle?.string, "! 1")
+        XCTAssertEqual(nine.currentAttributedTitle?.string, "· 9")
+        XCTAssertEqual(zero.currentAttributedTitle?.string, "~ 0")
         one.sendActions(for: .touchUpInside)
+        XCTAssertEqual(nine.currentAttributedTitle?.string, "9 ·")
         one.sendActions(for: .touchUpInside)
         for symbol in [".", "?"] {
             let key = keys.first { $0.title(for: .normal) == symbol }!
@@ -862,7 +874,11 @@ final class TouchKeyboardLayoutTests: XCTestCase {
             XCTAssertLessThanOrEqual(frame.maxX, 320)
             key.sendActions(for: .touchUpInside)
         }
-        XCTAssertEqual(inserted, ["!", "1", ".", "?"])
+        shift.sendActions(for: .touchDown)
+        nine.sendActions(for: .touchUpInside)
+        shift.sendActions(for: .touchDown)
+        zero.sendActions(for: .touchUpInside)
+        XCTAssertEqual(inserted, ["!", "1", ".", "?", "·", "~"])
     }
 
     @MainActor func testSymbolModeRemapsTildeAndPlusWithoutChangingBottomPunctuation() throws {
