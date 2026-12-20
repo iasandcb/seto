@@ -67,6 +67,8 @@ internal object SoftLayout {
     data class DubeolAtom(val english: Char, val scalar: Int, val jungseong: Boolean)
 
     val numberRow = "1234567890".map { Key(Kind.Number, it) }
+    /** Shift glyphs for the on-screen number row. QWERTY, except 9 → · (U+00B7) and 0 → ~. */
+    const val NUMBER_SHIFT_SYMBOLS = "!@#$%^&*·~"
     val topRow = "qwertyuiop".map { Key(Kind.Letter, it) }
     /** Nine keys. iOS insets this row; choseong ㅂ and ㅌ live on q and x. */
     val homeRow = "asdfghjkl".map { Key(Kind.Letter, it) }
@@ -124,7 +126,7 @@ internal object SoftLayout {
      */
     fun longPress(key: Key, state: State): Effect? = when (key.kind) {
         Kind.Letter -> if (state.symbols) null else characterEffect(qwertyShift(key.base!!), state)
-        Kind.Number -> Effect.Literal(qwertyShift(key.base!!).toString())
+        Kind.Number -> Effect.Literal(numberShift(key.base!!).toString())
         Kind.Symbol -> Effect.ConvertWord
         Kind.Language -> Effect.ShowAutoMenu
         Kind.Hyphen -> Effect.Literal("→")
@@ -145,6 +147,13 @@ internal object SoftLayout {
     fun qwertyShift(base: Char): Char = when (base) {
         in 'a'..'z' -> base.uppercaseChar()
         else -> SHIFTED[base] ?: base
+    }
+
+    /** Soft number-row Shift. Hardware keys keep the QWERTY `(` and `)` pair. */
+    fun numberShift(base: Char): Char {
+        val index = NUMBER_DIGITS.indexOf(base)
+        if (index < 0) return qwertyShift(base)
+        return NUMBER_SHIFT_SYMBOLS[index]
     }
 
     fun symbolFor(base: Char): Char {
@@ -179,7 +188,7 @@ internal object SoftLayout {
     }
 
     private fun numberOutput(base: Char, state: State): Char =
-        if (state.shifted) qwertyShift(base) else base
+        if (state.shifted) numberShift(base) else base
 
     private fun characterEffect(character: Char, state: State): Effect =
         if (state.direct || state.symbols) Effect.Literal(character.toString()) else Effect.Compose(character)
@@ -205,10 +214,11 @@ internal object SoftLayout {
     }
 
     private fun numberFace(base: Char, state: State): Face {
-        val symbol = qwertyShift(base)
+        val symbol = numberShift(base)
         val current = if (state.shifted) symbol else base
+        val (first, second) = if (state.shifted) symbol to base else base to symbol
         return Face(
-            "$base $symbol",
+            "$first $second",
             "숫자 $base, Shift $symbol, 현재 $current",
             special = false,
             textSizeSp = 17,
@@ -230,6 +240,7 @@ internal object SoftLayout {
     private const val SYMBOL_POSITIONS = "1234567890qwertyuiopasdfghjkl;zxcvbnm,./"
     private const val SYMBOL_VALUES = "1234567890-/:;()₩&@~,+!'\"[]{}+=_*%<>\\|~`#"
 
+    private const val NUMBER_DIGITS = "1234567890"
     private const val DUBEOL_LETTERS = "qwertyuiopasdfghjklzxcvbnm"
     private val DUBEOL_SCALARS = intArrayOf(
         0x1107, 0x110C, 0x1103, 0x1100, 0x1109, 0x116D, 0x1167, 0x1163, 0x1162, 0x1166,
