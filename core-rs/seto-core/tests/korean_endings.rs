@@ -506,3 +506,58 @@ fn rieul_drop_conjugation_is_not_rewritten() {
         );
     }
 }
+
+/// `가진` is the past adnominal of 가지다. It was missing from the validity
+/// list, and the fused ㄴ is not an ending the suffix peeler can remove, so
+/// the finished word was treated as a slip. On 두벌식, ㄱ is `r` and ㅅ is
+/// `t`; those keys share an edge, and `사진` is a frequent word, so the word
+/// boundary rewrote 가진 as 사진. The same rewrite hit 가진을, 가진이, 가진은.
+///
+/// 390 and 최종 spell ㄱ as `k` and ㅅ as `n`. Those keys do not share an
+/// edge, so hardware 390 already kept 가진. The iOS and Android touch
+/// keyboards send 두벌식 atoms, which is where the rewrite showed up.
+///
+/// A blanket "known stem plus ㄴ" exemption is unsafe: 사디 and 가보 are in
+/// the validity list, and 사딘→사진 and 가본→기본 still have to correct.
+#[test]
+fn gajin_is_not_rewritten_as_sajin() {
+    for lexicon in [lexicon(), keyboard_lexicon()] {
+        assert!(lexicon.is_valid_korean("가진"), "가진");
+        assert!(lexicon.is_korean_word("사진") || lexicon.is_valid_korean("사진"));
+        assert!(!lexicon.is_valid_korean("사딘"));
+        for layout in [KeyboardLayout::Sebeol390, KeyboardLayout::SebeolFinal, KeyboardLayout::Dubeol] {
+            for word in ["가진", "가진을", "가진이", "가진은", "가진의"] {
+                let keys = TypoCorrector::keystrokes(word, layout).unwrap_or_else(|| panic!("keys for {word}"));
+                let atoms: Vec<_> = keys.chars().map(|key| layout.atom(key)).collect();
+                assert_eq!(
+                    TypoCorrector::correction(word, &atoms, Language::Korean, &lexicon, None),
+                    None,
+                    "{layout:?}: {word} keys {keys}"
+                );
+                let open = type_with(lexicon.clone(), layout, &keys);
+                assert_eq!(open, word, "{layout:?}: open {word}");
+                for boundary in [" ", ".", "\n"] {
+                    let typed = type_with(lexicon.clone(), layout, &format!("{keys}{boundary}"));
+                    assert_eq!(typed, format!("{word}{boundary}"), "{layout:?}: {word} {boundary:?}");
+                }
+            }
+            // 사진 stays the word it is. The exemption must not rewrite it back.
+            let photo = TypoCorrector::keystrokes("사진", layout).unwrap();
+            let atoms: Vec<_> = photo.chars().map(|key| layout.atom(key)).collect();
+            assert_eq!(
+                TypoCorrector::correction("사진", &atoms, Language::Korean, &lexicon, None),
+                None,
+                "{layout:?}"
+            );
+        }
+        // Nearby slips still correct: 사딘 is one 두벌식 key from 사진.
+        let slip = TypoCorrector::keystrokes("사딘", KeyboardLayout::Dubeol).unwrap();
+        let atoms: Vec<_> = slip.chars().map(|key| KeyboardLayout::Dubeol.atom(key)).collect();
+        assert_eq!(
+            TypoCorrector::correction("사딘", &atoms, Language::Korean, &lexicon, None).as_deref(),
+            Some("사진"),
+            "dubeol {slip}"
+        );
+        assert_eq!(type_with(lexicon.clone(), KeyboardLayout::Dubeol, &format!("{slip} ")), "사진 ");
+    }
+}

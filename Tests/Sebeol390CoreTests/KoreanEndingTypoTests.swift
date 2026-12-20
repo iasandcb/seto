@@ -205,3 +205,33 @@ private func keyboardEndingLexicon() throws -> (Lexicon, URL) {
         }
     }
 }
+
+/// 두벌식 ㄱ/ㅅ (`r`/`t`) share an edge, and 사진 is frequent, so a finished
+/// 가진 was rewritten at the word boundary. 390 `k`/`n` do not touch.
+@Test func gajinStaysGajinAtWordBoundaries() throws {
+    let (keyboard, directory) = try keyboardEndingLexicon()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    #expect(endingLexicon.isValidKorean("가진"))
+    #expect(keyboard.isValidKorean("가진"))
+    for lexicon in [endingLexicon, keyboard] {
+        for layout in [KeyboardLayout.sebeol390, .dubeol, .sebeolFinal] {
+            for word in ["가진", "가진을", "가진이", "가진은"] {
+                let keys = try #require(TypoCorrector.keystrokes(for: word, layout: layout))
+                #expect(TypoCorrector.correction(
+                    composed: word, keys: keys.map { layout.atom(for: $0) },
+                    language: .korean, lexicon: lexicon, memory: nil
+                ) == nil, "\(layout): \(word)")
+                for boundary in [" ", ".", "\n"] {
+                    let session = Session(lexicon: lexicon, mode: .korean, layout: layout)
+                    for key in keys + boundary { _ = session.input(layout.atom(for: key)) }
+                    #expect(session.document == word + boundary, "\(layout): \(word)")
+                }
+            }
+        }
+        let slip = try #require(TypoCorrector.keystrokes(for: "사딘", layout: .dubeol))
+        #expect(TypoCorrector.correction(
+            composed: "사딘", keys: slip.map { KeyboardLayout.dubeol.atom(for: $0) },
+            language: .korean, lexicon: lexicon, memory: nil
+        ) == "사진")
+    }
+}
