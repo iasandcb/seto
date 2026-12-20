@@ -22,9 +22,11 @@ a bottom row of a 32dp globe, ※, ↔, `-`, space, `.`, `?`, and return. The
 globe is the iOS phrase-bar key; phrases, suggestions, and one-handed mode are
 not on Android. Korean mode shows two-set jamo with the QWERTY character
 underneath, the same caps iOS draws; English mode reverses that. Number keys
-always show `1 !` and insert the digit, or the shifted symbol after Shift or
-a long-press. Letter taps are two-set atoms. Hardware keys use the layout
-chosen in the IME settings screen (기본 세벌식 390). Open it from
+insert the digit, or `!@#$%^&*·~` after Shift or a long-press: 9 is the
+middle dot `·` (U+00B7) and 0 is `~`. While Shift is latched, each number
+key shows the Shift glyph first and the digit second. Letter taps are two-set
+atoms. Hardware keys use the layout chosen in the IME settings screen
+(기본 세벌식 390). Open it from
 설정 → 시스템 → 키보드 → 화면 키보드 → **Seto** 옆 톱니.
 **하드웨어 자판** lists 세벌식 390, 두벌식, and 세벌식 최종. The value is
 `hardwareLayout` in the `seto` SharedPreferences (`sebeol390`, `dubeol`,
