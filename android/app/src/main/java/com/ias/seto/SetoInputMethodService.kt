@@ -817,6 +817,15 @@ class SetoInputMethodService : InputMethodService() {
             else Log.i(TAG, "onKeyDown did not commit control keyCode=$keyCode")
             return handled || super.onKeyDown(keyCode, event)
         }
+        if (HardwareKeys.isResetHotkey(
+                keyCode, event.isCtrlPressed, event.isShiftPressed,
+                event.isAltPressed, event.isMetaPressed, event.isSymPressed,
+            )
+        ) {
+            resetTangledInput()
+            consumedKeys.add(keyCode)
+            return true
+        }
         if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isSymPressed) {
             runEdit { active.commitDisplayed(true) }
             return super.onKeyDown(keyCode, event)
@@ -895,6 +904,47 @@ class SetoInputMethodService : InputMethodService() {
         // An external cursor/selection move invalidates all relative edit spans. Keep the
         // editor's displayed text, then start an empty core session at the new position.
         restartAtReportedSelection()
+    }
+
+    /**
+     * Drop a stuck composing span and session history. The current 한/영 mode
+     * stays. Does not go through [runEdit]: a stale span restart would commit
+     * the syllable this hotkey is meant to throw away.
+     */
+    private fun resetTangledInput() {
+        val language = mode
+        resettingField = true
+        try {
+            try {
+                applier?.discardComposition()
+            } catch (error: Exception) {
+                Log.i(TAG, "reset could not clear composing text: ${error.javaClass.simpleName}")
+                currentInputConnection?.setComposingText("", 1)
+            }
+            val active = session
+            if (active != null) {
+                try {
+                    val update = active.reset()
+                    updateMode(update.mode)
+                } catch (error: Exception) {
+                    fail(error)
+                    return
+                }
+            } else {
+                updateMode(language)
+            }
+            tracker.reset()
+            heldShifts.clear()
+            val start = applier?.cursorPosition ?: if (reportedStart >= 0) reportedStart else 0
+            val end = start
+            if (currentInputConnection != null) {
+                applier = FieldEditApplier({ currentInputConnection }, start, end).also { it.commitOnly = commitOnly }
+            } else {
+                applier = null
+            }
+        } finally {
+            resettingField = false
+        }
     }
 
     private fun isShift(code: Int) = code == KeyEvent.KEYCODE_SHIFT_LEFT || code == KeyEvent.KEYCODE_SHIFT_RIGHT

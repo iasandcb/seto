@@ -218,6 +218,11 @@ public final class Session {
         step { try rust.discard() }
     }
 
+    /// Drop composition and pending conversion state. Keeps the current mode.
+    public func reset() -> SessionUpdate {
+        step { try rust.reset() }
+    }
+
     private func step(_ body: () throws -> seto_ffi.SessionUpdate) -> SessionUpdate {
         let update = must(body)
         refresh()

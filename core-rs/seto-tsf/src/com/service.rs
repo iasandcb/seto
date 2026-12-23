@@ -371,6 +371,9 @@ impl TextService_Impl {
     }
 
     fn should_eat(&self, key: &WinKey) -> bool {
+        if crate::keys::is_reset_hotkey(key) {
+            return true;
+        }
         if key.control || key.win || key.left_alt {
             return false;
         }

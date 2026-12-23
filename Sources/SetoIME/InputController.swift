@@ -205,6 +205,12 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             toggleTerminalDefaults()
             return true
         }
+        // Control+Shift+Delete (Backspace, keyCode 51). Drop a stuck mark and
+        // pending conversion state without changing 한/영.
+        if isAutoSwitchHotkey, event.keyCode == Keymap.delete {
+            resetTangledInput(client: client)
+            return true
+        }
         if shortcutFlags == .control {
             let arrow: Character?
             switch Keymap.qwertyCharacter(keyCode: event.keyCode, shift: false) {
@@ -493,6 +499,31 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             ModeStatusItem.shared.hide(owner: owner)
         }
         super.deactivateServer(sender)
+    }
+
+    /// Discard marked text and session history. The current language stays.
+    private func resetTangledInput(client: IMKTextInput) {
+        let marked = client.markedRange()
+        apply(session.reset(), client: client)
+        let leftover = client.markedRange()
+        if leftover.location != NSNotFound, leftover.length > 0 {
+            client.setMarkedText(
+                "",
+                selectionRange: NSRange(location: 0, length: 0),
+                replacementRange: leftover
+            )
+        } else if marked.location != NSNotFound, marked.length > 0, session.preedit.isEmpty {
+            client.setMarkedText(
+                "",
+                selectionRange: NSRange(location: 0, length: 0),
+                replacementRange: marked
+            )
+        }
+        shiftSpaceTracker.reset()
+        sawCapsLockDown = false
+        unmarkedSelection = nil
+        unmarkedSelectionAdvance = 0
+        updateModeStatus()
     }
 
     private func updateModeStatus() {

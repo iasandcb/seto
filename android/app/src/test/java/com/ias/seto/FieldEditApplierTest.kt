@@ -111,6 +111,33 @@ class FieldEditApplierTest {
         assertFalse(adapter.acknowledgesSelection(0, 4))
     }
 
+    @Test fun discardCompositionClearsTheMarkWithoutCommittingIt() {
+        val editor = Editor("hello")
+        val adapter = FieldEditApplier(editor.connection, editor.cursor, editor.cursor)
+        adapter.apply(SessionUpdate(Language.KOREAN, false, "가", FieldEdit.Mark("가")))
+        assertEquals("hello가", editor.text)
+        adapter.discardComposition()
+        assertEquals("hello", editor.text)
+        assertEquals(0, adapter.preeditLength)
+        assertEquals(5, adapter.cursorPosition)
+        assertNull(editor.markStart)
+        assertTrue(adapter.acknowledgesSelection(5, 5))
+        adapter.apply(SessionUpdate(Language.KOREAN, false, "ㄱ", FieldEdit.Mark("ㄱ")))
+        assertEquals("helloㄱ", editor.text)
+    }
+
+    @Test fun commitOnlyDiscardLeavesCommittedTextAlone() {
+        val editor = Editor("hello")
+        val adapter = FieldEditApplier(editor.connection, editor.cursor, editor.cursor)
+        adapter.commitOnly = true
+        adapter.apply(SessionUpdate(Language.KOREAN, false, "가", FieldEdit.Mark("가")))
+        assertEquals("hello", editor.text)
+        adapter.discardComposition()
+        assertEquals("hello", editor.text)
+        assertEquals(0, adapter.preeditLength)
+        assertFalse(editor.calls.contains("setComposingText"))
+    }
+
     @Test fun rejectedComposingSpanCommitsTheSyllable() {
         val editor = Editor("")
         editor.acceptComposing = false

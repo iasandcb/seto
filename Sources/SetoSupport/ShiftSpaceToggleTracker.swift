@@ -25,4 +25,10 @@ public struct ShiftSpaceToggleTracker: Sendable {
         }
         return false
     }
+
+    /// Forget a Shift hold so the next Shift+Space is judged from a clean slate.
+    public mutating func reset() {
+        shiftDown = false
+        otherKeyTyped = false
+    }
 }
