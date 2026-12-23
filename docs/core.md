@@ -14,6 +14,7 @@ flowchart TD
     B -- 예 --> C0[조합 버림·앱에 전달]
     B -- 아니오 --> B2{단축키?}
     B2 -- Control+Shift+K / T --> C1[설정 전환]
+    B2 -- Control+Shift+Backspace --> C4[조합·내부 상태 초기화, 한/영 유지]
     B2 -- Control+, / Control+. --> C2[← / → 문자 입력]
     B2 -- 기타 Command·Control·Option --> C3[조합 확정 후 앱에 전달]
     B2 -- 아니오 --> D{전환 키인가?}

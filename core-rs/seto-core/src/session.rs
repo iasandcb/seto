@@ -676,6 +676,28 @@ impl Session {
         self.make(field, String::new(), false)
     }
 
+    /// Drop the open word, undo/revert history, and pending conversion state.
+    ///
+    /// The confirmed Korean/English mode, layout, and options stay. Marked
+    /// text is cleared instead of committed, so a stuck composition can be
+    /// recovered. Already inserted characters stay in the document mirror.
+    /// A host that cannot compose never received the buffered syllable, so
+    /// that case returns [`FieldEdit::None`].
+    pub fn reset(&mut self) -> SessionUpdate {
+        let clear_mark = self.composing;
+        self.rejected = None;
+        self.context_language = None;
+        self.context_at_word_start = None;
+        self.preferred_undo = None;
+        self.pending_undo = None;
+        self.locked = None;
+        self.finished.push_str(&self.plain);
+        self.clear_token();
+        self.word_mode = self.mode;
+        let field = if clear_mark { FieldEdit::Mark { text: String::new() } } else { FieldEdit::None };
+        self.make(field, String::new(), false)
+    }
+
     pub fn debug_line(&self) -> String {
         let description = self
             .segments

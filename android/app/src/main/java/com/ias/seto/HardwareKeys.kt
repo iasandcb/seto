@@ -15,6 +15,12 @@ internal object HardwareKeys {
         }
     }
 
+    /** Ctrl+Shift+Backspace clears a tangled composition without changing 한/영. */
+    fun isResetHotkey(code: Int, control: Boolean, shift: Boolean,
+                      alt: Boolean = false, meta: Boolean = false, sym: Boolean = false): Boolean {
+        return code == KeyEvent.KEYCODE_DEL && control && shift && !alt && !meta && !sym
+    }
+
     fun character(code: Int, shift: Boolean): Char? {
         if (code in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) {
             return ((if (shift) 'A' else 'a').code + code - KeyEvent.KEYCODE_A).toChar()
@@ -53,5 +59,9 @@ internal class ShiftSpaceToggleTracker {
         if (isSpace) return shift && !otherKeyTyped
         if (shift) otherKeyTyped = true
         return false
+    }
+    fun reset() {
+        shiftDown = false
+        otherKeyTyped = false
     }
 }

@@ -14,7 +14,9 @@ mode switch, then one `commitText` sends the finished word. Confirmed English
 is still inserted as it settles. `deleteSurroundingText` is not used: a raw
 editor often reports no text, so a delete-then-recommit erases the Hangul.
 Navigation, Enter, Tab and shortcuts commit the displayed composition and pass
-through, as on the desktop.
+through, as on the desktop. Hardware **Ctrl+Shift+Backspace** discards the
+composing span and session history without committing the stuck syllable, and
+keeps the current Korean/English mode.
 
 The soft keyboard follows the iOS touch keyboard: number row, QWERTY letters,
 a nine-key home row inset like iOS, Shift and backspace around `zxcvbnm`, and

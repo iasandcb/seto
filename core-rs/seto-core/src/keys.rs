@@ -213,4 +213,9 @@ impl ShiftSpaceToggleTracker {
         }
         false
     }
+
+    /// Forget a Shift hold so the next Shift+Space is judged from a clean slate.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
 }

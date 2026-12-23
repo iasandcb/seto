@@ -112,6 +112,7 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\uninstall.ps1
 - 조합 중 한글은 밑줄(`TF_ATTR_INPUT`, 실선)로 표시합니다.
 - 공백·문장 부호·단어 경계는 코어가 확정합니다. Enter·Tab·Esc·방향키·포커스를 잃으면 조합을 확정한 뒤 그 키는 앱으로 넘깁니다.
 - Backspace는 코어를 거칩니다. 조합이 없으면 앱이 지웁니다.
+- **Ctrl+Shift+Backspace**는 조합 중인 글자를 확정하지 않고 버리고, 되돌리기·Shift+Space 추적을 비웁니다. 현재 한/영은 유지하며 키는 앱으로 넘기지 않습니다. Ctrl만 누른 Backspace는 이전처럼 조합을 확정한 뒤 앱 단축키로 전달합니다.
 - 한/영은 `VK_HANGUL`(한/영 키)과 **오른쪽 Alt** 탭입니다. Shift+Space도 전환입니다. Shift를 누른 뒤 다른 글쇠를 치고 Space를 누르면 일반 공백입니다(macOS `ShiftSpaceToggleTracker`와 같음).
 - 작업 표시줄 입력 표시기는 한글일 때 **가**, 영문일 때 **A**입니다. Microsoft 한글 IME와 같이 `GUID_LBI_INPUTMODE` 버튼과 변환 모드 구획(`TF_CONVERSIONMODE_NATIVE`가 한글)을 같이 갱신합니다. 한/영 키, 오른쪽 Alt, Shift+Space, 모드가 바뀌는 자동 전환, 포커스가 바뀔 때 바뀝니다. 표시기를 누르면 한/영이 전환됩니다. 글자는 굵고 배경은 투명입니다. 작업 표시줄이 밝으면(`SystemUsesLightTheme`) 검은 글자, 어두우면 흰 글자이며, 테마가 바뀌면 다시 그립니다. 16·20·24·32px를 갖춰 DPI에 맞는 크기를 씁니다.
 - 오른쪽 Alt를 누른 채 다른 키를 치면 전환하지 않고, 그 키는 Alt 단축키로 넘깁니다. 왼쪽 Alt·Ctrl·Win 단축키는 조합만 확정하고 앱에 그대로 전달합니다.

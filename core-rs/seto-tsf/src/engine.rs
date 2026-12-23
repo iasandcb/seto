@@ -154,6 +154,10 @@ impl Engine {
                 let delete_utf16 = if matches!(update.field, FieldEdit::None) { 1 } else { 0 };
                 KeyEffect::Eat { update: Some(update), delete_utf16 }
             }
+            DownClass::Reset => {
+                let update = self.reset_input();
+                KeyEffect::Eat { update: Some(update), delete_utf16: 0 }
+            }
             DownClass::Input(ch) => {
                 let update = self.session.input_char(ch);
                 KeyEffect::Eat { update: Some(update), delete_utf16: 0 }
@@ -183,6 +187,19 @@ impl Engine {
         self.decision.open_word = self.session.has_open_word();
         self.decision.composing = !self.session.preedit().is_empty();
         effect
+    }
+
+    /// Drop composition and pending conversion state. Keeps the current mode.
+    /// Shift+Space tracking starts over so a tangled hold cannot toggle later.
+    pub fn reset_input(&mut self) -> SessionUpdate {
+        let update = self.session.reset();
+        let reset_hotkey = self.decision.reset_hotkey;
+        self.decision.shift_tracker.reset();
+        self.decision.right_alt_down = false;
+        self.decision.right_alt_used = false;
+        self.decision.reset_hotkey = reset_hotkey;
+        self.sync_decision();
+        update
     }
 
     /// Focus loss, deactivation, or a disabled (password) context. The open
@@ -376,6 +393,44 @@ mod tests {
         press(&mut engine, &mut doc, WinKey::qwerty(' ', true));
         assert_eq!(engine.mode(), Language::English);
         assert!(doc.text().ends_with("? "));
+    }
+
+    #[test]
+    fn ctrl_shift_backspace_discards_composition_and_keeps_the_mode() {
+        let mut engine = engine();
+        let mut doc = Document::new();
+        press_char(&mut engine, &mut doc, 'k', false);
+        press_char(&mut engine, &mut doc, 'f', false);
+        assert_eq!(doc.composition(), "가");
+        assert_eq!(engine.mode(), Language::Korean);
+        let mut reset = WinKey::bare(vk::BACK);
+        reset.control = true;
+        reset.shift = true;
+        assert!(engine.will_eat_down(&reset));
+        press(&mut engine, &mut doc, reset);
+        assert_eq!(doc.text(), "");
+        assert_eq!(doc.composition(), "");
+        assert_eq!(engine.preedit(), "");
+        assert!(!engine.has_open_word());
+        assert_eq!(engine.mode(), Language::Korean);
+        assert!(engine.will_eat_up(&reset));
+        release(&mut engine, &mut doc, reset);
+        press_char(&mut engine, &mut doc, 'k', false);
+        assert_eq!(doc.composition(), "ㄱ");
+        press(&mut engine, &mut doc, reset);
+        assert_eq!(doc.text(), "");
+
+        let _ = engine.toggle_mode();
+        assert_eq!(engine.mode(), Language::English);
+        press_char(&mut engine, &mut doc, 'h', false);
+        press_char(&mut engine, &mut doc, 'i', false);
+        press(&mut engine, &mut doc, reset);
+        assert_eq!(engine.mode(), Language::English);
+        assert!(!engine.has_open_word());
+        assert_eq!(doc.text(), "hi");
+        press_char(&mut engine, &mut doc, 'f', false);
+        assert_eq!(doc.text(), "hif");
+        assert_ne!(doc.composition(), "ㄹ");
     }
 
     #[test]

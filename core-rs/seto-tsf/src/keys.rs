@@ -119,6 +119,8 @@ pub struct DecisionState {
     pub shift_tracker: ShiftSpaceToggleTracker,
     pub right_alt_down: bool,
     pub right_alt_used: bool,
+    /// Ctrl+Shift+Backspace was eaten on key-down; eat the matching key-up too.
+    pub reset_hotkey: bool,
 }
 
 /// What a key-down means. The engine performs the session call; this enum
@@ -145,6 +147,8 @@ pub enum DownClass {
     Toggle,
     /// Eaten backspace while a word is open.
     Backspace,
+    /// Ctrl+Shift+Backspace. Drop composition and pending state; keep the mode.
+    Reset,
     Input(char),
 }
 
@@ -169,6 +173,7 @@ pub fn step_down(state: &mut DecisionState, key: &WinKey) -> DownClass {
         DownClass::Input(_) | DownClass::Toggle | DownClass::Backspace => {
             let _ = state.shift_tracker.key_down(is_space_key(key), key.shift);
         }
+        DownClass::Reset => state.reset_hotkey = true,
         _ => {}
     }
     class
@@ -191,11 +196,24 @@ pub fn step_up(state: &mut DecisionState, key: &WinKey) -> UpClass {
     if is_hangul_key(key) {
         return UpClass::Eat { toggle: false };
     }
+    if key.vk == vk::BACK && state.reset_hotkey {
+        state.reset_hotkey = false;
+        return UpClass::Eat { toggle: false };
+    }
     UpClass::Pass
 }
 
 pub fn eaten_down(class: DownClass) -> bool {
-    matches!(class, DownClass::Swallow { .. } | DownClass::Toggle | DownClass::Backspace | DownClass::Input(_))
+    matches!(
+        class,
+        DownClass::Swallow { .. } | DownClass::Toggle | DownClass::Backspace | DownClass::Reset | DownClass::Input(_)
+    )
+}
+
+/// Ctrl+Shift+Backspace, with no Alt or Win. Scan code is ignored: Backspace
+/// is the same virtual key on every layout.
+pub fn is_reset_hotkey(key: &WinKey) -> bool {
+    key.vk == vk::BACK && key.control && key.shift && !key.left_alt && !key.right_alt && !key.win
 }
 
 pub fn eaten_up(class: UpClass) -> bool {
@@ -217,6 +235,9 @@ pub fn classify_down(key: &WinKey, state: &DecisionState) -> DownClass {
     }
     if is_modifier_key(key.vk) {
         return DownClass::Pass { commit: false, ending_run: false, mark_right_alt_used: false };
+    }
+    if is_reset_hotkey(key) {
+        return DownClass::Reset;
     }
     if key.control || key.win || key.left_alt || state.right_alt_down {
         return DownClass::Pass { commit: true, ending_run: false, mark_right_alt_used: state.right_alt_down };
@@ -558,5 +579,30 @@ mod tests {
         let mut alt_left = WinKey::bare(vk::LEFT);
         alt_left.left_alt = true;
         assert!(!eaten_down(classify_down(&alt_left, &state)));
+    }
+
+    #[test]
+    fn ctrl_shift_backspace_is_the_reset_hotkey() {
+        let mut state = DecisionState { composing: true, open_word: true, ..DecisionState::default() };
+        let mut reset = WinKey::bare(vk::BACK);
+        reset.control = true;
+        reset.shift = true;
+        assert!(is_reset_hotkey(&reset));
+        assert!(matches!(down(reset, &mut state), DownClass::Reset));
+        assert!(eaten_down(classify_down(&reset, &state)));
+        assert!(state.reset_hotkey);
+        assert!(matches!(step_up(&mut state, &reset), UpClass::Eat { toggle: false }));
+        assert!(!state.reset_hotkey);
+
+        let mut ctrl_only = WinKey::bare(vk::BACK);
+        ctrl_only.control = true;
+        assert!(!is_reset_hotkey(&ctrl_only));
+        let mut with_alt = reset;
+        with_alt.left_alt = true;
+        assert!(!is_reset_hotkey(&with_alt));
+        let mut with_win = reset;
+        with_win.win = true;
+        assert!(!is_reset_hotkey(&with_win));
+        assert!(matches!(classify_down(&ctrl_only, &state), DownClass::Pass { commit: true, .. }));
     }
 }

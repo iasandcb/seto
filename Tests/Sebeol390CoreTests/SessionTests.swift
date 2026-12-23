@@ -1997,6 +1997,23 @@ private func sticksAsKorean(_ text: String) -> Bool {
     #expect(dropped.rows.isEmpty)
 }
 
+@Test func resetDropsPreeditAndKeepsTheCurrentMode() {
+    let session = Session(lexicon: lexicon, mode: .korean)
+    #expect(session.type("kf") == "가")
+    let cleared = session.reset()
+    #expect(cleared.preedit == "")
+    #expect(session.preedit == "")
+    #expect(session.mode == .korean)
+    #expect(session.type("k") == "ㄱ")
+
+    session.forceMode(.english)
+    #expect(session.mode == .english)
+    _ = session.type("hi")
+    _ = session.reset()
+    #expect(session.mode == .english)
+    #expect(session.preedit == "")
+}
+
 @Test func dictionaryWordsAreNotAutoCorrected() {
     let particles = KoreanEndings.longestFirst
     let root = URL(fileURLWithPath: #filePath)

@@ -48,6 +48,26 @@ class HardwareKeysTest {
         }
         assertNull(HardwareKeys.character(KeyEvent.KEYCODE_DPAD_LEFT, false))
     }
+    @Test fun resetHotkeyIsCtrlShiftBackspaceWithoutAltOrMeta() {
+        assertTrue(HardwareKeys.isResetHotkey(KeyEvent.KEYCODE_DEL, control = true, shift = true))
+        assertFalse(HardwareKeys.isResetHotkey(KeyEvent.KEYCODE_DEL, control = true, shift = false))
+        assertFalse(HardwareKeys.isResetHotkey(KeyEvent.KEYCODE_DEL, control = false, shift = true))
+        assertFalse(HardwareKeys.isResetHotkey(KeyEvent.KEYCODE_DEL, control = true, shift = true, alt = true))
+        assertFalse(HardwareKeys.isResetHotkey(KeyEvent.KEYCODE_DEL, control = true, shift = true, meta = true))
+        assertFalse(HardwareKeys.isResetHotkey(KeyEvent.KEYCODE_FORWARD_DEL, control = true, shift = true))
+        for (mask in 0..31) {
+            val matched = HardwareKeys.isResetHotkey(
+                KeyEvent.KEYCODE_DEL,
+                control = mask and 1 != 0,
+                shift = mask and 2 != 0,
+                alt = mask and 4 != 0,
+                meta = mask and 8 != 0,
+                sym = mask and 16 != 0,
+            )
+            if (mask == 3) assertTrue(matched) else assertFalse(matched)
+        }
+    }
+
     @Test fun shiftSpaceMatchesOracleTransitions() {
         val tracker = ShiftSpaceToggleTracker()
         tracker.shiftChanged(true)
@@ -59,5 +79,8 @@ class HardwareKeysTest {
         tracker.shiftChanged(true)
         assertTrue(tracker.keyDown(true, true))
         assertFalse(tracker.keyDown(true, false))
+        tracker.reset()
+        tracker.shiftChanged(true)
+        assertTrue(tracker.keyDown(true, true))
     }
 }

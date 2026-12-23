@@ -29,7 +29,7 @@
 
 ### macOS
 
-메뉴 막대에 한글은 **한**, 영문은 **A**로 표시됩니다. 입력기 메뉴에서 자동 한/영(⌃⇧K), 오타 자동 교정, 한글 자판, 단어 사전, 타자 통계를 다룹니다. Shift+Space와 Caps Lock은 방금 자동으로 바뀐 읽기를 되돌리고, 조합 중이 아니면 한/영을 바꿉니다. Terminal.app은 영문으로 시작하고 자동 전환을 끌 수 있으며(⌃⇧T), VS Code·Insiders·VSCodium·Cursor의 통합 터미널도 같습니다. 편집기는 그대로입니다. Safari·Chrome 주소창도 영문으로 시작합니다. 주소창과 통합 터미널을 구분하려면 손쉬운 사용에서 세토를 허용합니다. 암호 칸은 쿼티 그대로 넘깁니다. 후보 창 없이, 치는 도중에 읽기를 바꿉니다.
+메뉴 막대에 한글은 **한**, 영문은 **A**로 표시됩니다. 입력기 메뉴에서 자동 한/영(⌃⇧K), 오타 자동 교정, 한글 자판, 단어 사전, 타자 통계를 다룹니다. Shift+Space와 Caps Lock은 방금 자동으로 바뀐 읽기를 되돌리고, 조합 중이 아니면 한/영을 바꿉니다. 조합이나 내부 상태가 꼬이면 **⌃⇧⌫**(Control+Shift+Delete)로 조합과 되돌리기 기록을 버리고, 현재 한/영은 유지합니다. Terminal.app은 영문으로 시작하고 자동 전환을 끌 수 있으며(⌃⇧T), VS Code·Insiders·VSCodium·Cursor의 통합 터미널도 같습니다. 편집기는 그대로입니다. Safari·Chrome 주소창도 영문으로 시작합니다. 주소창과 통합 터미널을 구분하려면 손쉬운 사용에서 세토를 허용합니다. 암호 칸은 쿼티 그대로 넘깁니다. 후보 창 없이, 치는 도중에 읽기를 바꿉니다.
 
 입력기는 `~/Library/Application Support/Sebeol390/Dictionaries/`의 `english-words.txt`, `english-extra.txt`, `korean-words.txt`, `korean-valid.txt`를 읽습니다. 메뉴의 사전 편집이 이 파일을 바로 열기 때문에, 앱 번들의 목록을 그 폴더에 복사해 둡니다. 학습 단어는 UserDefaults의 `learnedWords.v1`이고, 다시 친 오타는 이 맥의 `~/Library/Application Support/Sebeol390/typos.jsonl`입니다. 번들 목록이 바뀌면 복사본을 새 목록으로 갈아끼우고, 사용자가 넣거나 뺀 줄은 그 위에 다시 얹습니다. 그렇게 사용자 파일을 다시 쓸 때는 직전 내용을 같은 이름의 `.bak`으로 남깁니다. 한 줄에 단어 하나, UTF-8입니다. 고친 뒤 메뉴의 **수정한 사전 다시 불러오기**를 누릅니다.
 
@@ -56,7 +56,7 @@ Xcode에서 `iOS/Sebeol390.xcodeproj`의 `Sebeol390` 스킴을 실행합니다. 
 
 ### Android
 
-하드웨어 키보드는 세벌식 390(기본), 두벌식, 세벌식 최종 중에서 고릅니다. 사용자별 설정은 세토 앱의 설정 화면에 있습니다. 화면 자판은 두벌식입니다. 문구·추천·한 손 모드는 이 버전에 없고, 상태 표시는 **한** / **A**입니다. 홈 화면 아이콘은 없습니다. 암호 칸은 하드웨어 키를 그대로 넘기고, 화면 자판은 보이는 문자를 바로 넣습니다. 입력 동작은 [android/README.md](android/README.md)입니다.
+하드웨어 키보드는 세벌식 390(기본), 두벌식, 세벌식 최종 중에서 고릅니다. 사용자별 설정은 세토 앱의 설정 화면에 있습니다. 화면 자판은 두벌식입니다. 하드웨어 키보드에서 **Ctrl+Shift+Backspace**는 조합과 입력 상태를 비우고 현재 한/영은 유지합니다. 문구·추천·한 손 모드는 이 버전에 없고, 상태 표시는 **한** / **A**입니다. 홈 화면 아이콘은 없습니다. 암호 칸은 하드웨어 키를 그대로 넘기고, 화면 자판은 보이는 문자를 바로 넣습니다. 입력 동작은 [android/README.md](android/README.md)입니다.
 
 서명 APK는 [Releases](https://github.com/iasandcb/seto/releases)의 `android-v*` 자산입니다. 릴리스 워크플로는 [PR #39](https://github.com/iasandcb/seto/pull/39)에서 추가 중이며 main에 아직 없을 수 있으므로, 태그 주소를 고정하지 말고 Releases 페이지의 `android-v*` APK를 받습니다. 디버그 키로 설치해 둔 `com.ias.seto`는 인증서가 달라 한 번 제거한 뒤 릴리스 APK를 설치합니다. 설정 → 시스템 → 키보드 → 화면 키보드에서 **Seto**를 켭니다.
 
@@ -71,7 +71,7 @@ cd android
 
 ### Windows
 
-Windows 11 x64 TSF입니다. DLL은 서명하지 않으며, 대상은 x64뿐입니다. 하드웨어 자판은 세벌식 390(기본), 두벌식, 세벌식 최종 중에서 고릅니다. 사용자별로 저장되며, 설정의 한국어 키보드 세토 옵션에서 바꿉니다. 한/영은 한/영 키, 오른쪽 Alt 탭, Shift+Space입니다. 작업 표시줄은 한글 **가**, 영문 **A**입니다. 후보 창, 화면 자판, 오타 기록 파일, Caps Lock 전환, 터미널·주소창 전용 모드는 빠져 있습니다. 동작·한계·제거는 [docs/windows.md](docs/windows.md)입니다.
+Windows 11 x64 TSF입니다. DLL은 서명하지 않으며, 대상은 x64뿐입니다. 하드웨어 자판은 세벌식 390(기본), 두벌식, 세벌식 최종 중에서 고릅니다. **Ctrl+Shift+Backspace**는 조합과 입력 상태를 비우고 현재 한/영은 유지합니다. 사용자별로 저장되며, 설정의 한국어 키보드 세토 옵션에서 바꿉니다. 한/영은 한/영 키, 오른쪽 Alt 탭, Shift+Space입니다. 작업 표시줄은 한글 **가**, 영문 **A**입니다. 후보 창, 화면 자판, 오타 기록 파일, Caps Lock 전환, 터미널·주소창 전용 모드는 빠져 있습니다. 동작·한계·제거는 [docs/windows.md](docs/windows.md)입니다.
 
 다른 PC에서는 git이나 GitHub 로그인 없이 [Releases](https://github.com/iasandcb/seto/releases)의 `windows-v*` zip(`seto-windows-x64.zip`)을 받습니다. 현재 공개된 `windows-v0.1.0`은 prerelease라 `releases/latest`에 포함되지 않습니다. PowerShell에 아래 한 줄을 붙여 넣습니다. `regsvr32` 승인 창이 뜹니다.
 

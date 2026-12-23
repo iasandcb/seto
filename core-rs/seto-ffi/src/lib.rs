@@ -252,6 +252,10 @@ impl FieldSession {
     pub fn discard(&self) -> Result<SessionUpdate> {
         self.access(|s| s.discard().into())
     }
+    /// Drop composition and pending conversion state. Keeps the current mode.
+    pub fn reset(&self) -> Result<SessionUpdate> {
+        self.access(|s| s.reset().into())
+    }
     pub fn force_mode(&self, mode: Language) -> Result<SessionUpdate> {
         self.access(|s| s.force_mode(mode.into()).into())
     }
@@ -345,6 +349,23 @@ mod tests {
         assert_eq!(session.state().unwrap().document, "hello ");
         session.shutdown().unwrap();
         assert!(session.state().is_err());
+    }
+    #[test]
+    fn reset_drops_preedit_and_keeps_the_mode() {
+        let s = session();
+        s.set_options(false, false).unwrap();
+        s.input("k".into()).unwrap();
+        s.input("f".into()).unwrap();
+        assert_eq!(s.state().unwrap().preedit, "가");
+        assert_eq!(s.state().unwrap().mode, Language::Korean);
+        let update = s.reset().unwrap();
+        assert_eq!(update.mode, Language::Korean);
+        assert_eq!(s.state().unwrap().preedit, "");
+        assert_eq!(s.state().unwrap().mode, Language::Korean);
+        s.force_mode(Language::English).unwrap();
+        s.input("a".into()).unwrap();
+        s.reset().unwrap();
+        assert_eq!(s.state().unwrap().mode, Language::English);
     }
     #[test]
     fn invalid_input_and_closed_handle_are_errors() {

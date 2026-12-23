@@ -167,6 +167,33 @@ internal class FieldEditApplier(
         composingSpanLive = false
         commit(ic, text)
     }
+    /**
+     * Drop composing text without committing it. `finishComposingText` would
+     * keep the syllable, so the mark is replaced with an empty string first.
+     */
+    fun discardComposition() {
+        val ic = connection()
+        if (commitOnly) {
+            preeditLength = 0
+            composingSpanLive = false
+            return
+        }
+        val batched = ic.beginBatchEdit()
+        try {
+            val dropped = preeditLength
+            if (dropped > 0 || composingSpanLive) {
+                ic.setComposingText("", 1)
+                cursor = maxOf(0, cursor - dropped)
+                selectionEnd = cursor
+                expectedSelections.add(cursor to cursor)
+            }
+            preeditLength = 0
+            composingSpanLive = false
+        } finally {
+            if (batched) ic.endBatchEdit()
+        }
+    }
+
     fun apply(update: SessionUpdate) {
         // One object for the whole batch. Fetching again for endBatchEdit can
         // close a batch on the connection X just installed and drop the text.
