@@ -10,6 +10,13 @@ final class SmokeClient: NSObject, IMKTextInput {
     var clientBundleIdentifier = "com.sebeol390.SmokeClient"
     var lagsSelection = false
     var placeholderEditor = false
+    /// Safari/WebKit can expose the document through `attributedSubstring`.
+    /// Terminal and the default smoke client leave this off and return nil.
+    var supportsDocumentSubstring = false
+    /// Empty contenteditable fields can drop the marked range after
+    /// `setMarkedText` while leaving the composed characters in the document.
+    var dropMarkAfterMarkedText = false
+    var caretOverride: Int?
     private var cachedSelection = NSRange(location: 0, length: 0)
     private var optimisticSelection: NSRange?
     /// Safari's address bar: after plain text is inserted, the next event
@@ -57,6 +64,9 @@ final class SmokeClient: NSObject, IMKTextInput {
         let string = value(input)
         text = (text as NSString).replacingCharacters(in: replacement, with: string)
         mark = NSRange(location: replacement.location, length: (string as NSString).length)
+        if dropMarkAfterMarkedText {
+            mark = NSRange(location: NSNotFound, length: 0)
+        }
         if placeholderEditor { optimisticSelection = NSRange(location: optimisticLocation, length: 0) }
         onMark?()
     }
@@ -71,12 +81,19 @@ final class SmokeClient: NSObject, IMKTextInput {
         optimisticSelection = nil
     }
     func selectedRange() -> NSRange {
+        if let caretOverride { return NSRange(location: caretOverride, length: 0) }
         if let completionSelection { return completionSelection }
         if let optimisticSelection { return optimisticSelection }
         return lagsSelection ? cachedSelection : NSRange(location: (text as NSString).length, length: 0)
     }
     func markedRange() -> NSRange { mark }
-    func attributedSubstring(from range: NSRange) -> NSAttributedString? { nil }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString? {
+        guard supportsDocumentSubstring else { return nil }
+        let document = text as NSString
+        guard range.location != NSNotFound, range.location >= 0,
+              range.location + range.length <= document.length else { return nil }
+        return NSAttributedString(string: document.substring(with: range))
+    }
     func length() -> Int { (text as NSString).length }
     func characterIndex(for point: NSPoint, tracking: IMKLocationToOffsetMappingMode, inMarkedRange: UnsafeMutablePointer<ObjCBool>?) -> Int { 0 }
     func attributes(forCharacterIndex index: Int, lineHeightRectangle: UnsafeMutablePointer<NSRect>?) -> [AnyHashable: Any]? { [:] }
@@ -781,6 +798,86 @@ private func backspace(controller: SebeolInputController, client: SmokeClient) {
         UserDefaults.standard.set("unknown-layout", forKey: "keyboardLayout")
         cases += 1
         if Preferences.layout != .sebeol390 { failures += 1 }
+        // Safari can drop the marked range after the first jamo in an empty
+        // field, leaving ㅎ in the document. The next mark must replace that
+        // orphan so 한글 stays 한글. A client that cannot read surrounding
+        // text still resets, matching Terminal. Moving the caret off the
+        // orphan also starts a new token.
+        Preferences.layout = .sebeol390
+        for dropEveryMark in [false, true] {
+            for (layout, keys) in [(KeyboardLayout.sebeol390, "mfskgw"), (.dubeol, "gksrmf")] {
+                cases += 1
+                Preferences.layout = layout
+                let client = SmokeClient()
+                client.supportsDocumentSubstring = true
+                client.dropMarkAfterMarkedText = true
+                let controller = SebeolInputController()
+                controller.beginInputContext()
+                var first = true
+                for raw in keys {
+                    precondition(press(raw, controller: controller, client: client))
+                    if first {
+                        first = false
+                        if !dropEveryMark { client.dropMarkAfterMarkedText = false }
+                    }
+                }
+                controller.commitComposition(client)
+                if client.text != "한글" || client.mark.length != 0 {
+                    print("FAIL Safari dropped mark layout=\(layout) every=\(dropEveryMark): \(client.text)")
+                    failures += 1
+                }
+            }
+        }
+        do {
+            cases += 1
+            Preferences.layout = .sebeol390
+            let client = SmokeClient()
+            client.supportsDocumentSubstring = true
+            let controller = SebeolInputController()
+            controller.beginInputContext()
+            precondition(press("m", controller: controller, client: client))
+            client.mark = NSRange(location: NSNotFound, length: 0)
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: Keymap.return)!
+            _ = controller.handle(event, client: client)
+            if client.text != "ㅎ" {
+                print("FAIL Safari dropped mark Return: \(client.text)")
+                failures += 1
+            }
+        }
+        do {
+            cases += 1
+            Preferences.layout = .sebeol390
+            let client = SmokeClient()
+            client.supportsDocumentSubstring = true
+            let controller = SebeolInputController()
+            controller.beginInputContext()
+            precondition(press("m", controller: controller, client: client))
+            client.mark = NSRange(location: NSNotFound, length: 0)
+            client.caretOverride = 0
+            precondition(press("f", controller: controller, client: client))
+            if client.text == "하" || client.text == "ㅎ하" {
+                print("FAIL caret left orphaned preedit: \(client.text)")
+                failures += 1
+            }
+        }
+        do {
+            cases += 1
+            Preferences.layout = .sebeol390
+            let client = SmokeClient()
+            let controller = SebeolInputController()
+            controller.beginInputContext()
+            precondition(press("m", controller: controller, client: client))
+            client.mark = NSRange(location: NSNotFound, length: 0)
+            precondition(press("f", controller: controller, client: client))
+            controller.commitComposition(client)
+            // No surrounding-text read: keep the Terminal reset. The next key
+            // starts a new token instead of rewriting the orphaned ㅎ as 하.
+            if client.text == "하" || client.text == "한글" {
+                print("FAIL nil attributedSubstring kept composing: \(client.text)")
+                failures += 1
+            }
+        }
+        Preferences.layout = .sebeol390
         print("IMK client integration: \(cases) cases, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }

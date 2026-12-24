@@ -24,6 +24,10 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     private var clientUpdateDepth = 0
     private var unmarkedSelection: NSRange?
     private var unmarkedSelectionAdvance = 0
+    /// Last marked Hangul sent to the client. Safari can drop the marked
+    /// range after the first `setMarkedText` in an empty field and leave that
+    /// text in the document, so the next mark has to replace this string.
+    private var lastMarkedText = ""
     /// Terminal and a browser address bar start with automatic conversion off
     /// for this input context. A manual toggle can override that until the
     /// next context activation.
@@ -143,6 +147,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         sawCapsLockDown = false
         unmarkedSelection = nil
         unmarkedSelectionAdvance = 0
+        lastMarkedText = ""
     }
 
     override func recognizedEvents(_ sender: Any!) -> Int {
@@ -327,11 +332,40 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         } else {
             let mark = client.markedRange()
             guard mark.location == NSNotFound || mark.length == 0 else { return false }
+            // WebKit can unmark the first jamo when an empty field drops its
+            // placeholder, while the same characters stay in front of the
+            // caret. Keep the session so the next mark replaces that orphan
+            // instead of starting a new syllable beside it. A client that
+            // cannot read surrounding text, or a caret that has left the
+            // orphan, still starts a new token.
+            if orphanedTextRange(matching: session.preedit, client: client) != nil {
+                return false
+            }
         }
         session = Self.makeSession(mode: session.mode)
         unmarkedSelection = nil
         unmarkedSelectionAdvance = 0
+        lastMarkedText = ""
         return true
+    }
+
+    /// The marked range is gone, the caret is collapsed, and the document
+    /// still shows `text` immediately before that caret. `attributedSubstring`
+    /// is the IMK surrounding-text read (`attributedSubstringFromRange:`).
+    /// A nil answer means the client does not vend document text, which is
+    /// the Terminal / smoke-client path that must keep resetting.
+    private func orphanedTextRange(matching text: String, client: IMKTextInput) -> NSRange? {
+        guard !text.isEmpty else { return nil }
+        let mark = client.markedRange()
+        guard mark.location == NSNotFound || mark.length == 0 else { return nil }
+        let selection = client.selectedRange()
+        let length = (text as NSString).length
+        guard selection.location != NSNotFound, selection.length == 0, selection.location >= length else {
+            return nil
+        }
+        let range = NSRange(location: selection.location - length, length: length)
+        guard let shown = client.attributedSubstring(from: range)?.string, shown == text else { return nil }
+        return range
     }
 
     /// Electron often keeps one text-input client for the whole window, so
@@ -449,6 +483,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         sawCapsLockDown = false
         unmarkedSelection = nil
         unmarkedSelectionAdvance = 0
+        lastMarkedText = ""
     }
 
     /// IMK's bundle id is the app, not the field. The client token changes when
@@ -523,6 +558,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         sawCapsLockDown = false
         unmarkedSelection = nil
         unmarkedSelectionAdvance = 0
+        lastMarkedText = ""
         updateModeStatus()
     }
 
@@ -644,6 +680,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             replacement.correctsTypos = session.correctsTypos
             SharedLexicon.lexicon = loaded
             session = replacement
+            lastMarkedText = ""
         } catch {
             showDictionaryError(error)
         }
@@ -712,6 +749,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
                 apply(update, client: client)
             }
             session = Self.makeSession(mode: session.mode)
+            lastMarkedText = ""
             updateModeStatus()
         }
         session.autoSwitch = contextAutoSwitchOverride ?? Preferences.autoSwitch
@@ -836,19 +874,29 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         let marked = client.markedRange()
         if marked.location != NSNotFound, marked.length > 0 {
             client.insertText(text, replacementRange: marked)
+        } else if let orphan = orphanedTextRange(matching: lastMarkedText, client: client) {
+            // The mark was dropped, but the same preedit is still in front of
+            // the caret. Replacing it commits once instead of inserting again.
+            client.insertText(text, replacementRange: orphan)
         } else {
             let notFound = NSRange(location: NSNotFound, length: NSNotFound)
             client.insertText(text, replacementRange: notFound)
         }
+        lastMarkedText = ""
     }
 
     /// Growing a composition replaces the mark when the range is left unset.
     /// Shrinking it that way can commit the tail instead of deleting it, so
     /// Backspace passes the marked range and the shorter reading replaces it.
+    /// A live mark keeps that policy. If the client dropped the mark and the
+    /// previous preedit is still before the caret, replace that exact range
+    /// so `하` does not land beside an orphaned `ㅎ`.
     private func markReplacement(_ text: String, client: IMKTextInput) -> NSRange {
         let notFound = NSRange(location: NSNotFound, length: NSNotFound)
         let existing = client.markedRange()
-        guard existing.location != NSNotFound, existing.length > 0 else { return notFound }
+        guard existing.location != NSNotFound, existing.length > 0 else {
+            return orphanedTextRange(matching: lastMarkedText, client: client) ?? notFound
+        }
         if (text as NSString).length < existing.length {
             return existing
         }
@@ -862,6 +910,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             selectionRange: NSRange(location: end, length: 0),
             replacementRange: replacement
         )
+        lastMarkedText = text
     }
 
     private func markedLength(_ client: IMKTextInput) -> Int {
