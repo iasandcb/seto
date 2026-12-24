@@ -96,7 +96,7 @@ Shift+Space는 Shift를 누른 뒤 다른 키를 치지 않았을 때만 전환�
 
 입력 컨텍스트가 새로 시작되면 세션과 단어 문맥을 초기화합니다. 기본은 한글입니다. Terminal.app은 설정(기본 켜짐, Control+Shift+T)에 따라 영문으로 시작하고 자동 전환을 끕니다. Visual Studio Code·Insiders·VSCodium·Cursor도 같은 설정을 쓰지만, 앱 전체가 아니라 포커스된 xterm.js 입력 요소일 때만입니다. 편집기는 한글 동작을 유지합니다. 이 구분은 손쉬운 사용으로 DOM class(`xterm-helper-textarea`, `xterm`)를 읽고, class가 없으면 영문·한국어 접근성 이름만 보조로 봅니다(`TerminalField`, `FocusedElementReader`). Electron은 편집기와 터미널이 입력 클라이언트를 나누지 않을 수 있어, 마우스 클릭은 입력기 콜백 없이 앱의 포커스 알림으로만 알 수 있습니다. 그 알림과, 판정이 오래된 뒤의 키 입력에서 백그라운드로 다시 읽습니다. 터미널에 들어갈 때 편집기의 언어와 자동 전환을 기억했다가, 편집기로 돌아오면 그 상태로 되돌립니다. 입력기 스레드에서 바로 조회하면 대상 앱이 막혀 `kAXErrorCannotComplete`가 납니다. 트리를 깨우려고 `AXManualAccessibility`와 `AXEnhancedUserInterface`를 앱과 포커스된 창에 설정합니다. 판정은 Console.app에서 `Seto.terminal`로 보입니다. Safari·Chrome 주소창은 영문으로 시작하고 자동 전환과 오타 교정을 끕니다. 주소창과 통합 터미널 감지는 접근성 권한이 필요하며, 주소창이 아니었던 브라우저 컨텍스트는 처음 키 입력 때 한 번 더 확인합니다. 보안 입력에서는 진행 중 조합을 버리고 키 처리를 앱에 넘깁니다.
 
-편집기가 IMK 이벤트 없이 조합을 끝내거나 커서를 옮기면(`reconcileComposition`) 텍스트를 고치지 않고 세션만 새로 시작합니다. 한글 자판을 바꾸거나 사전을 다시 불러오면 현재 표시를 확정한 뒤 새 세션을 만듭니다.
+편집기가 IMK 이벤트 없이 조합을 끝내거나 커서를 옮기면(`reconcileComposition`) 텍스트를 고치지 않고 세션만 새로 시작합니다. 다만 marked range만 사라지고 같은 조합 글자가 커서 바로 앞에 남아 있으면 세션을 유지하고, 다음 `setMarkedText`가 그 범위를 바꿉니다. 주변 글을 읽지 못하는 클라이언트와 커서가 그 글자를 떠난 경우에는 이전처럼 세션을 새로 시작합니다. 한글 자판을 바꾸거나 사전을 다시 불러오면 현재 표시를 확정한 뒤 새 세션을 만듭니다.
 
 ```mermaid
 sequenceDiagram
