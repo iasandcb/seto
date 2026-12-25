@@ -16,6 +16,17 @@ final class SmokeClient: NSObject, IMKTextInput {
     /// Empty contenteditable fields can drop the marked range after
     /// `setMarkedText` while leaving the composed characters in the document.
     var dropMarkAfterMarkedText = false
+    /// Safari kept `markedRange` at `{0,1}` but treated the next
+    /// `replacementRange: NSNotFound` as an insert, so `ㄱ` stayed and `그`
+    /// was marked after it. Later `NSNotFound` updates replace only the
+    /// composition suffix. An explicit replacement range still replaces the
+    /// document range.
+    var insertsWhenMarkUpdateOmitsReplacement = false
+    /// The same Safari client also ignored an explicit replacement range on
+    /// that first mark update, so recovery has to clear the inserted mark.
+    var ignoresExplicitReplacementOnFirstMarkUpdate = false
+    private var markedTextUpdates = 0
+    private var compositionStart = 0
     var caretOverride: Int?
     private var cachedSelection = NSRange(location: 0, length: 0)
     private var optimisticSelection: NSRange?
@@ -60,10 +71,36 @@ final class SmokeClient: NSObject, IMKTextInput {
     func setMarkedText(_ input: Any?, selectionRange: NSRange, replacementRange: NSRange) {
         dropCompletion()
         let optimisticLocation = (text as NSString).length + (value(input) as NSString).length
-        let replacement = target(replacementRange)
         let string = value(input)
+        let omitOrIgnoreReplacement = replacementRange.location == NSNotFound
+            || (ignoresExplicitReplacementOnFirstMarkUpdate && markedTextUpdates == 1)
+        if insertsWhenMarkUpdateOmitsReplacement, omitOrIgnoreReplacement, mark.location != NSNotFound {
+            if markedTextUpdates == 1, !string.isEmpty {
+                compositionStart = (text as NSString).length
+                text += string
+                mark = NSRange(location: 0, length: (string as NSString).length)
+                markedTextUpdates += 1
+                if placeholderEditor { optimisticSelection = NSRange(location: optimisticLocation, length: 0) }
+                onMark?()
+                return
+            }
+            let suffix = NSRange(location: compositionStart, length: (text as NSString).length - compositionStart)
+            text = (text as NSString).replacingCharacters(in: suffix, with: string)
+            if string.isEmpty {
+                mark = NSRange(location: NSNotFound, length: 0)
+            } else {
+                mark = NSRange(location: 0, length: (string as NSString).length)
+            }
+            markedTextUpdates += 1
+            if placeholderEditor { optimisticSelection = NSRange(location: optimisticLocation, length: 0) }
+            onMark?()
+            return
+        }
+        let replacement = target(replacementRange)
         text = (text as NSString).replacingCharacters(in: replacement, with: string)
+        compositionStart = replacement.location
         mark = NSRange(location: replacement.location, length: (string as NSString).length)
+        markedTextUpdates += 1
         if dropMarkAfterMarkedText {
             mark = NSRange(location: NSNotFound, length: 0)
         }
@@ -874,6 +911,47 @@ private func backspace(controller: SebeolInputController, client: SmokeClient) {
             // starts a new token instead of rewriting the orphaned ㅎ as 하.
             if client.text == "하" || client.text == "한글" {
                 print("FAIL nil attributedSubstring kept composing: \(client.text)")
+                failures += 1
+            }
+        }
+        // Safari reported marked={0,1} selected={1,0} after ㄱ, then
+        // setMarkedText("그", NSNotFound) left ㄱ and moved the caret to
+        // {2,0}. 근데 must stay 근데, including the explicit-range update
+        // and the leak recovery if a client still inserts.
+        do {
+            cases += 1
+            Preferences.layout = .sebeol390
+            let client = SmokeClient()
+            client.clientBundleIdentifier = "com.apple.Safari"
+            client.supportsDocumentSubstring = true
+            client.insertsWhenMarkUpdateOmitsReplacement = true
+            let controller = SebeolInputController()
+            controller.beginInputContext(bundleIdentifier: client.clientBundleIdentifier)
+            for raw in "kgsuc" {
+                precondition(press(raw, controller: controller, client: client))
+            }
+            controller.commitComposition(client)
+            if client.text != "근데" || client.mark.length != 0 {
+                print("FAIL Safari inserted mark update: \(client.text)")
+                failures += 1
+            }
+        }
+        do {
+            cases += 1
+            Preferences.layout = .sebeol390
+            let client = SmokeClient()
+            client.clientBundleIdentifier = "com.apple.Safari"
+            client.supportsDocumentSubstring = true
+            client.insertsWhenMarkUpdateOmitsReplacement = true
+            client.ignoresExplicitReplacementOnFirstMarkUpdate = true
+            let controller = SebeolInputController()
+            controller.beginInputContext(bundleIdentifier: client.clientBundleIdentifier)
+            for raw in "kgsuc" {
+                precondition(press(raw, controller: controller, client: client))
+            }
+            controller.commitComposition(client)
+            if client.text != "근데" || client.mark.length != 0 {
+                print("FAIL Safari leak recovery: \(client.text)")
                 failures += 1
             }
         }

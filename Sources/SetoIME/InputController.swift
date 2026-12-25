@@ -3,6 +3,7 @@ import Carbon
 import InputMethodKit
 import SetoCore
 import SetoSupport
+import os
 
 @objc(SebeolInputController)
 final class SebeolInputController: IMKInputController, NSMenuDelegate {
@@ -70,6 +71,11 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
         loggedHandleForActivation = false
+        if let client = sender as? IMKTextInput {
+            CompositionLog.client("activate", client: client, preedit: session.preedit, lastMarked: lastMarkedText)
+        } else {
+            CompositionLog.line("activate client=nil preedit=\(session.preedit) lastMarked=\(lastMarkedText)")
+        }
         // Browser address bars always start in English. Terminal.app does too
         // when that preference is on. VS Code's editor and integrated terminal
         // share a bundle, so only a focused xterm field uses terminal defaults.
@@ -157,6 +163,7 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event, let client = sender as? IMKTextInput else { return false }
+        CompositionLog.handle(event, client: client, preedit: session.preedit, lastMarked: lastMarkedText)
         let fieldChanged = reconcileComposition(client: client)
         if event.type == .flagsChanged {
             if IsSecureEventInputEnabled() {
@@ -279,6 +286,16 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         // setMarkedText is still applying our update. This is an echo of that
         // edit, not a new boundary: clearing keys here loses Latin prefixes
         // before they can be recognized as Hangul (lfw → 잘).
+        if let client = sender as? IMKTextInput {
+            CompositionLog.client(
+                "commitComposition depth=\(clientUpdateDepth) preedit=\(session.preedit) lastMarked=\(lastMarkedText)",
+                client: client,
+                preedit: session.preedit,
+                lastMarked: lastMarkedText
+            )
+        } else {
+            CompositionLog.line("commitComposition depth=\(clientUpdateDepth) client=nil preedit=\(session.preedit)")
+        }
         guard clientUpdateDepth == 0 else { return }
         guard let client = sender as? IMKTextInput else { return }
         // The Bool only tells handle() that focus may have moved. Committing
@@ -311,9 +328,15 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     /// the current language; a true result tells the embedded-terminal check
     /// that the field may have changed.
     private func reconcileComposition(client: IMKTextInput) -> Bool {
-        guard clientUpdateDepth == 0 else { return false }
+        guard clientUpdateDepth == 0 else {
+            CompositionLog.line("reconcile kept reason=clientUpdateDepth depth=\(clientUpdateDepth)")
+            return false
+        }
         if session.preedit.isEmpty {
-            guard let expected = unmarkedSelection else { return false }
+            guard let expected = unmarkedSelection else {
+                CompositionLog.line("reconcile kept reason=no-preedit-no-unmarkedSelection")
+                return false
+            }
             let selection = client.selectedRange()
             // Chrome editors may report either the old caret (before our
             // insertion) or an optimistic caret beyond it after replacing
@@ -328,19 +351,36 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             // the caret is unchanged and the next key replaces the selection,
             // so this is not a move. Restarting here split drive into dr모e.
             guard selection.location != NSNotFound, selection != expected, !selectionIsOwnEdit,
-                  inlineCompletion(client: client) == nil else { return false }
+                  inlineCompletion(client: client) == nil else {
+                CompositionLog.line(
+                    "reconcile kept reason=unmarked-selection-stable expected=\(CompositionLog.range(expected)) selected=\(CompositionLog.range(selection)) ownEdit=\(selectionIsOwnEdit ? 1 : 0)"
+                )
+                return false
+            }
+            CompositionLog.line(
+                "reconcile reset reason=unmarked-selection-moved expected=\(CompositionLog.range(expected)) selected=\(CompositionLog.range(selection))"
+            )
         } else {
             let mark = client.markedRange()
-            guard mark.location == NSNotFound || mark.length == 0 else { return false }
+            guard mark.location == NSNotFound || mark.length == 0 else {
+                CompositionLog.line("reconcile kept reason=markedRange \(CompositionLog.range(mark)) preedit=\(session.preedit)")
+                return false
+            }
             // WebKit can unmark the first jamo when an empty field drops its
             // placeholder, while the same characters stay in front of the
             // caret. Keep the session so the next mark replaces that orphan
             // instead of starting a new syllable beside it. A client that
             // cannot read surrounding text, or a caret that has left the
             // orphan, still starts a new token.
-            if orphanedTextRange(matching: session.preedit, client: client) != nil {
+            if let orphan = orphanedTextRange(matching: session.preedit, client: client) {
+                CompositionLog.line(
+                    "reconcile orphan-kept preedit=\(session.preedit) orphan=\(CompositionLog.range(orphan)) mark=\(CompositionLog.range(mark)) selected=\(CompositionLog.range(client.selectedRange()))"
+                )
                 return false
             }
+            CompositionLog.line(
+                "reconcile reset reason=mark-gone-no-orphan preedit=\(session.preedit) mark=\(CompositionLog.range(mark)) selected=\(CompositionLog.range(client.selectedRange())) before=\(CompositionLog.substringBeforeCaret(client, length: max(1, (session.preedit as NSString).length)))"
+            )
         }
         session = Self.makeSession(mode: session.mode)
         unmarkedSelection = nil
@@ -516,6 +556,11 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     }
 
     override func deactivateServer(_ sender: Any!) {
+        if let client = sender as? IMKTextInput {
+            CompositionLog.client("deactivate", client: client, preedit: session.preedit, lastMarked: lastMarkedText)
+        } else {
+            CompositionLog.line("deactivate client=nil preedit=\(session.preedit) lastMarked=\(lastMarkedText)")
+        }
         commitComposition(sender)
         active = false
         anchoredClientToken = nil
@@ -872,16 +917,23 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     /// the raw keys (`mr2jt`) and puts the period after a space.
     private func insertCommitting(_ text: String, client: IMKTextInput) {
         let marked = client.markedRange()
+        let replacement: NSRange
+        var orphan: NSRange?
         if marked.location != NSNotFound, marked.length > 0 {
-            client.insertText(text, replacementRange: marked)
-        } else if let orphan = orphanedTextRange(matching: lastMarkedText, client: client) {
+            replacement = marked
+        } else if let found = orphanedTextRange(matching: lastMarkedText, client: client) {
             // The mark was dropped, but the same preedit is still in front of
             // the caret. Replacing it commits once instead of inserting again.
-            client.insertText(text, replacementRange: orphan)
+            orphan = found
+            replacement = found
         } else {
-            let notFound = NSRange(location: NSNotFound, length: NSNotFound)
-            client.insertText(text, replacementRange: notFound)
+            replacement = NSRange(location: NSNotFound, length: NSNotFound)
         }
+        CompositionLog.line(
+            "insertText text=\(text) marked=\(CompositionLog.range(marked)) orphan=\(CompositionLog.range(orphan)) replacement=\(CompositionLog.range(replacement)) lastMarked=\(lastMarkedText)"
+        )
+        client.insertText(text, replacementRange: replacement)
+        CompositionLog.client("insertText-after", client: client, preedit: session.preedit, lastMarked: lastMarkedText)
         lastMarkedText = ""
     }
 
@@ -894,23 +946,103 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
     private func markReplacement(_ text: String, client: IMKTextInput) -> NSRange {
         let notFound = NSRange(location: NSNotFound, length: NSNotFound)
         let existing = client.markedRange()
-        guard existing.location != NSNotFound, existing.length > 0 else {
-            return orphanedTextRange(matching: lastMarkedText, client: client) ?? notFound
+        let chosen: NSRange
+        var orphan: NSRange?
+        if existing.location != NSNotFound, existing.length > 0 {
+            let selection = client.selectedRange()
+            let caretAtMarkEnd = selection.location != NSNotFound
+                && selection.length == 0
+                && selection.location == existing.location + existing.length
+            // Shrinking must name the mark, or the tail can commit. Safari
+            // also needs the live range on the next update: `NSNotFound`
+            // inserted `그` after `ㄱ` even though markedRange was `{0,1}`
+            // and the caret was at the end of that mark. Only pass the range
+            // when the caret still sits there, so a stale markedRange after
+            // a leak is not used as a document offset.
+            if (text as NSString).length < existing.length || caretAtMarkEnd {
+                chosen = existing
+            } else {
+                chosen = notFound
+            }
+        } else {
+            orphan = orphanedTextRange(matching: lastMarkedText, client: client)
+            chosen = orphan ?? notFound
         }
-        if (text as NSString).length < existing.length {
-            return existing
-        }
-        return notFound
+        CompositionLog.line(
+            "markReplacement text=\(text) existing=\(CompositionLog.range(existing)) orphan=\(CompositionLog.range(orphan)) chosen=\(CompositionLog.range(chosen)) lastMarked=\(lastMarkedText)"
+        )
+        return chosen
     }
 
     private func setMarked(_ text: String, replacement: NSRange, client: IMKTextInput) {
         let end = (text as NSString).length
+        let previousMarked = lastMarkedText
+        let beforeSelected = client.selectedRange()
+        CompositionLog.line(
+            "setMarkedText text=\(text) replacement=\(CompositionLog.range(replacement)) beforeMark=\(CompositionLog.range(client.markedRange())) beforeSelected=\(CompositionLog.range(beforeSelected))"
+        )
         client.setMarkedText(
             marked(text),
             selectionRange: NSRange(location: end, length: 0),
             replacementRange: replacement
         )
         lastMarkedText = text
+        CompositionLog.client("setMarkedText-after", client: client, preedit: session.preedit, lastMarked: lastMarkedText)
+        recoverInsertedMark(newText: text, previousMarked: previousMarked, beforeSelected: beforeSelected, client: client)
+    }
+
+    /// Safari can leave the previous marked jamo in the document and insert
+    /// the new reading after it. The caret then jumps by the new length, and
+    /// the old jamo is still immediately before the new mark. Clear that new
+    /// mark, then replace the leftover jamo with the reading that should
+    /// have replaced it.
+    private func recoverInsertedMark(
+        newText: String,
+        previousMarked: String,
+        beforeSelected: NSRange,
+        client: IMKTextInput
+    ) {
+        guard !previousMarked.isEmpty, !newText.isEmpty else { return }
+        let afterSelected = client.selectedRange()
+        let newLength = (newText as NSString).length
+        let oldLength = (previousMarked as NSString).length
+        guard beforeSelected.location != NSNotFound, beforeSelected.length == 0,
+              afterSelected.location != NSNotFound, afterSelected.length == 0,
+              afterSelected.location == beforeSelected.location + newLength else { return }
+        let duplicateLocation = afterSelected.location - newLength - oldLength
+        guard duplicateLocation >= 0,
+              documentText(client, NSRange(location: duplicateLocation, length: oldLength)) == previousMarked,
+              documentText(client, NSRange(location: afterSelected.location - newLength, length: newLength)) == newText
+        else { return }
+
+        CompositionLog.line(
+            "recover-leak previous=\(previousMarked) new=\(newText) duplicate=\(CompositionLog.range(NSRange(location: duplicateLocation, length: oldLength))) beforeSelected=\(CompositionLog.range(beforeSelected)) afterSelected=\(CompositionLog.range(afterSelected))"
+        )
+        let notFound = NSRange(location: NSNotFound, length: NSNotFound)
+        client.setMarkedText(
+            "",
+            selectionRange: NSRange(location: 0, length: 0),
+            replacementRange: notFound
+        )
+        CompositionLog.client("recover-cleared", client: client, preedit: session.preedit, lastMarked: lastMarkedText)
+        let cleared = client.selectedRange()
+        guard cleared.location == duplicateLocation + oldLength,
+              documentText(client, NSRange(location: duplicateLocation, length: oldLength)) == previousMarked
+        else {
+            CompositionLog.line("recover-leak aborted reason=clear-did-not-leave-previous")
+            return
+        }
+        client.setMarkedText(
+            marked(newText),
+            selectionRange: NSRange(location: newLength, length: 0),
+            replacementRange: NSRange(location: duplicateLocation, length: oldLength)
+        )
+        lastMarkedText = newText
+        CompositionLog.client("recover-after", client: client, preedit: session.preedit, lastMarked: lastMarkedText)
+    }
+
+    private func documentText(_ client: IMKTextInput, _ range: NSRange) -> String? {
+        client.attributedSubstring(from: range)?.string
     }
 
     private func markedLength(_ client: IMKTextInput) -> Int {
@@ -953,6 +1085,55 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
             }
         }
         return string
+    }
+}
+
+/// Opt-in composition trace. Off unless
+/// `defaults write com.ias.inputmethod.seto DebugCompositionLog -bool true`.
+enum CompositionLog {
+    private static let logger = Logger(subsystem: "com.ias.inputmethod.seto", category: "composition")
+    private static let oslog = OSLog(subsystem: "com.ias.inputmethod.seto", category: "composition")
+
+    static var enabled: Bool {
+        UserDefaults.standard.bool(forKey: "DebugCompositionLog")
+    }
+
+    static func line(_ message: String) {
+        guard enabled else { return }
+        logger.notice("Seto.composition \(message, privacy: .public)")
+        os_log("Seto.composition %{public}@", log: oslog, type: .default, message as NSString)
+    }
+
+    static func handle(_ event: NSEvent, client: IMKTextInput, preedit: String, lastMarked: String) {
+        guard enabled else { return }
+        let chars = event.characters ?? ""
+        let lookback = max(1, (lastMarked as NSString).length)
+        line(
+            "handle bundle=\(client.bundleIdentifier() ?? "nil") type=\(event.type.rawValue) keyCode=\(event.keyCode) charsLen=\((chars as NSString).length) preedit=\(preedit) lastMarked=\(lastMarked) marked=\(range(client.markedRange())) selected=\(range(client.selectedRange())) before=\(substringBeforeCaret(client, length: lookback))"
+        )
+    }
+
+    static func client(_ event: String, client: IMKTextInput, preedit: String, lastMarked: String) {
+        guard enabled else { return }
+        let lookback = max(1, (lastMarked as NSString).length)
+        line(
+            "\(event) bundle=\(client.bundleIdentifier() ?? "nil") preedit=\(preedit) lastMarked=\(lastMarked) marked=\(range(client.markedRange())) selected=\(range(client.selectedRange())) before=\(substringBeforeCaret(client, length: lookback))"
+        )
+    }
+
+    static func range(_ range: NSRange?) -> String {
+        guard let range else { return "nil" }
+        let location = range.location == NSNotFound ? "notFound" : String(range.location)
+        let length = range.length == NSNotFound ? "notFound" : String(range.length)
+        return "{\(location),\(length)}"
+    }
+
+    static func substringBeforeCaret(_ client: IMKTextInput, length: Int) -> String {
+        let selection = client.selectedRange()
+        guard selection.location != NSNotFound, selection.location >= length else { return "nil" }
+        let proposed = NSRange(location: selection.location - length, length: length)
+        guard let shown = client.attributedSubstring(from: proposed)?.string else { return "nil" }
+        return shown.isEmpty ? "empty" : shown
     }
 }
 
