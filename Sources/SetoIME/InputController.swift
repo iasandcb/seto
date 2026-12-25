@@ -949,7 +949,21 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         let chosen: NSRange
         var orphan: NSRange?
         if existing.location != NSNotFound, existing.length > 0 {
-            chosen = (text as NSString).length < existing.length ? existing : notFound
+            let selection = client.selectedRange()
+            let caretAtMarkEnd = selection.location != NSNotFound
+                && selection.length == 0
+                && selection.location == existing.location + existing.length
+            // Shrinking must name the mark, or the tail can commit. Safari
+            // also needs the live range on the next update: `NSNotFound`
+            // inserted `그` after `ㄱ` even though markedRange was `{0,1}`
+            // and the caret was at the end of that mark. Only pass the range
+            // when the caret still sits there, so a stale markedRange after
+            // a leak is not used as a document offset.
+            if (text as NSString).length < existing.length || caretAtMarkEnd {
+                chosen = existing
+            } else {
+                chosen = notFound
+            }
         } else {
             orphan = orphanedTextRange(matching: lastMarkedText, client: client)
             chosen = orphan ?? notFound
@@ -962,8 +976,10 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
 
     private func setMarked(_ text: String, replacement: NSRange, client: IMKTextInput) {
         let end = (text as NSString).length
+        let previousMarked = lastMarkedText
+        let beforeSelected = client.selectedRange()
         CompositionLog.line(
-            "setMarkedText text=\(text) replacement=\(CompositionLog.range(replacement)) beforeMark=\(CompositionLog.range(client.markedRange())) beforeSelected=\(CompositionLog.range(client.selectedRange()))"
+            "setMarkedText text=\(text) replacement=\(CompositionLog.range(replacement)) beforeMark=\(CompositionLog.range(client.markedRange())) beforeSelected=\(CompositionLog.range(beforeSelected))"
         )
         client.setMarkedText(
             marked(text),
@@ -972,6 +988,61 @@ final class SebeolInputController: IMKInputController, NSMenuDelegate {
         )
         lastMarkedText = text
         CompositionLog.client("setMarkedText-after", client: client, preedit: session.preedit, lastMarked: lastMarkedText)
+        recoverInsertedMark(newText: text, previousMarked: previousMarked, beforeSelected: beforeSelected, client: client)
+    }
+
+    /// Safari can leave the previous marked jamo in the document and insert
+    /// the new reading after it. The caret then jumps by the new length, and
+    /// the old jamo is still immediately before the new mark. Clear that new
+    /// mark, then replace the leftover jamo with the reading that should
+    /// have replaced it.
+    private func recoverInsertedMark(
+        newText: String,
+        previousMarked: String,
+        beforeSelected: NSRange,
+        client: IMKTextInput
+    ) {
+        guard !previousMarked.isEmpty, !newText.isEmpty else { return }
+        let afterSelected = client.selectedRange()
+        let newLength = (newText as NSString).length
+        let oldLength = (previousMarked as NSString).length
+        guard beforeSelected.location != NSNotFound, beforeSelected.length == 0,
+              afterSelected.location != NSNotFound, afterSelected.length == 0,
+              afterSelected.location == beforeSelected.location + newLength else { return }
+        let duplicateLocation = afterSelected.location - newLength - oldLength
+        guard duplicateLocation >= 0,
+              documentText(client, NSRange(location: duplicateLocation, length: oldLength)) == previousMarked,
+              documentText(client, NSRange(location: afterSelected.location - newLength, length: newLength)) == newText
+        else { return }
+
+        CompositionLog.line(
+            "recover-leak previous=\(previousMarked) new=\(newText) duplicate=\(CompositionLog.range(NSRange(location: duplicateLocation, length: oldLength))) beforeSelected=\(CompositionLog.range(beforeSelected)) afterSelected=\(CompositionLog.range(afterSelected))"
+        )
+        let notFound = NSRange(location: NSNotFound, length: NSNotFound)
+        client.setMarkedText(
+            "",
+            selectionRange: NSRange(location: 0, length: 0),
+            replacementRange: notFound
+        )
+        CompositionLog.client("recover-cleared", client: client, preedit: session.preedit, lastMarked: lastMarkedText)
+        let cleared = client.selectedRange()
+        guard cleared.location == duplicateLocation + oldLength,
+              documentText(client, NSRange(location: duplicateLocation, length: oldLength)) == previousMarked
+        else {
+            CompositionLog.line("recover-leak aborted reason=clear-did-not-leave-previous")
+            return
+        }
+        client.setMarkedText(
+            marked(newText),
+            selectionRange: NSRange(location: newLength, length: 0),
+            replacementRange: NSRange(location: duplicateLocation, length: oldLength)
+        )
+        lastMarkedText = newText
+        CompositionLog.client("recover-after", client: client, preedit: session.preedit, lastMarked: lastMarkedText)
+    }
+
+    private func documentText(_ client: IMKTextInput, _ range: NSRange) -> String? {
+        client.attributedSubstring(from: range)?.string
     }
 
     private func markedLength(_ client: IMKTextInput) -> Int {
